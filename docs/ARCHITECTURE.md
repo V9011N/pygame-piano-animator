@@ -20,7 +20,9 @@ Detailed design notes, kept up to date as features were added. Start with `CLAUD
   - `finger_hand(notes, left, context)` is the convenience entry point.
 - `main.py` – the app.
   - `App` owns the window, the synth and the current mode.
-  - `MainMenu`: Play (browse → falling notes), Fingering editor (browse → editor), Recent, Pianists & hands.
+  - `MainMenu`: Play (browse → falling notes), MIDI Editor (browse → editor; "General MIDI Editor including
+    fingering editing, MIDI imposing, and more" - the fingering editor until v26.1.22.SNAPSHOT-03), Recent,
+    Pianists & hands.
     Its layout fits the buttons, Quit and the active pianist between the title and the tip above the keyboard
     (`MENU_*`); in a small window (under `MENU_BUTTON_MIN_H` 54 px a button) the buttons lose their second
     lines and the title moves up, and the tip is left out if it still doesn't fit.
@@ -928,9 +930,10 @@ editor (which it replaces: the old `editor.py` is gone), brought in as the `midi
   finger, else the suggestion's, in seconds (`doc.note_seconds`), the pedals from its controllers - a `MidiSong`
   and `HandAnimator(..., fingering=..., repair=False)` per hand, paired; in a worker process (`handsjob.build`, a
   job like the suggestions; a long piece takes seconds - see "Editor lag" below for why not a thread), sent back
-  pickled and unpickled with the garbage collector held off (`handsjob.load`); `REBUILD_DEBOUNCE` after the last
-  change of notes, timing, events, suggestions or the active pianist; the last ones stay on screen meanwhile, and
-  go (`hands.retire_hands`) when the new ones come. The suggestions are worked out whenever the panel shows, the
+  as a stream of small pickles taken in a little each frame (`handsjob.Loader`, `HandsPanel.background` - see
+  "The new hands' frame" below); `REBUILD_DEBOUNCE` after the last change of notes, timing, events, suggestions or
+  the active pianist; the last ones stay on screen meanwhile, and go a little at a time (`hands.retire_hands`)
+  when the new ones come. The suggestions are worked out whenever the panel shows, the
   fingering tags shown or not (`EditorMode.wants_fingering`). They play at the cursor, or the playhead while it
   plays; `live_poses` (quick while the cursor is dragged on the ruler, or after a jump until `exact_ready` -
   paused, `patient`: however long that takes), playback waits for the exact pose after a jump (`hands_waiting`: the
@@ -1014,13 +1017,60 @@ changes** - one every beat or so) lagged badly in the editor, all the time.
   | sequential fingering | 39.6 | 14.9 | 331 | 38 |
   | select all, Up, undo | 41.8 | 10.4 | 308 | 35 |
 
-  (worst frame 912 -> 222 ms, frames over 200 ms 72 -> 1). What's left: one frame when new hands come after an
+  (worst frame 912 -> 222 ms, frames over 200 ms 72 -> 1). What was left: one frame when new hands come after an
   edit (`HandsPanel.on_built`, mostly unpickling them: ~60 ms for 20,000 notes on an idle core, more on a busy
-  one), and moving every note at once (`Editor.nudge`, `_drag_move`: each note's change, O(n) - for all of them).
+  one - taken in a little each frame since SNAPSHOT-03, below), and moving every note at once (`Editor.nudge`,
+  `_drag_move`: each note's change, O(n) - for all of them).
 - Run it over the whole dataset: `python tools/editor_check.py PATH/TO/MAESTRO` (the planner's suggestions as the
   app works them out; `--quick` without them - the frames are the same work, the hands by register), then read
   report.md's situations table: a situation whose typical frame grows with the notes, events or tempo changes is
   what to look into, and its slow frames' culprits say where.
+
+### The new hands' frame (v26.1.22.SNAPSHOT-03)
+After every edit the hands come back from the worker; unpickled in one go (`pickle.loads`, a single C call that
+holds the interpreter) a long performance's took one frame 60-200 ms - most of the slow frames left above.
+- `handsjob.pack` sends them as a stream of small pickles through one `Pickler` (its memo kept from one `dump` to
+  the next - and the `Unpickler`'s from one `load` to the next - so an object met again later is the same object):
+  a start (the hands' names, the packed notes' ids), the song's notes `PIECE` (400) at a time, then every attribute
+  of the song and of each hand, the elements of a big collection (and of theirs, two levels down) sent ahead
+  `PIECE` at a time; the song and the hands themselves go as persistent ids, filled in at the end. 9.5 MB for a
+  25,000-note performance's hands (6.6 MB as one pickle).
+- `Loader.step(budget)` takes in pieces - or a part of the work on one: the notes' id map, an id(note) table keyed
+  again (`REKEY` = 3,000 entries at a time) - until `budget` is spent, at least one part a call, the garbage
+  collector held off meanwhile. `HandsPanel.background` gives it the frame's spare time (`idle`, at least
+  `LOAD_MIN_BUDGET` = 2 ms; with the panel hidden too, `EditorMode.idle`), then swaps the new hands in when they're
+  all there (the performance worked out, the pose state started over: quick, then exact - patient while paused);
+  the last hands stay on screen meanwhile. `finish` does it all at once (`settle`). Newer hands coming before
+  they're all in, or another document, give the load up (`Loader.close`).
+- A Loader, done or given up, leaves nothing in a reference cycle, so it's freed - and all it made with it - as
+  soon as it's dropped: its unpickler's `persistent_load` isn't one of its methods (`_owners`), its last steps let
+  go of the id map and then the unpickler (its memo holds every object it made: 160,000 for a 25,000-note
+  performance, ~5 ms to let go of), and `close` drops the steps still to do (each holds the loader). The editor
+  keeps what's alive out of the collector's passes after every edit (`retire_hands`' `gc.freeze`): a loader in a
+  cycle with its unpickler (as first written) was frozen with it, and kept a whole copy of the hands for every edit
+  until the editor was left (`settle_heap` collects at every mode switch).
+- The old hands (their song, their performance) are let go of the same way: `retire_hands` empties their
+  attributes and any big list, dict or set among them `RETIRE_PIECE` items at a time, then `gc.freeze`. Another
+  document opened: the last one's hands go at once (`HandsPanel.update`, by `Document.serial`) - not shown playing
+  the new one's notes - and a load still running for it is dropped.
+- What the hands work out over the whole song the first time they're drawn is worked out in the worker:
+  `crossing_episodes` (on the song) and `HandAnimator.song_tables` (each note's chord, when its finger lets go -
+  `_key_fix` made them in the first pose, 15 ms - and the strikes in order). The first pose after the swap: 3-7 ms.
+- The 25,076-note performance (73,384 pedal events): 124 ms of work in all, in 92 steps at a 1 ms budget (median
+  1.3 ms, the longest 3.4 ms - its memo not yet let go of); the Fantaisie-Impromptu's: 14 ms in 13 steps. With
+  the memo let go of, its step is the longest: the demo song tiled to 25,090 notes, 111 ms in 81 steps (median
+  1.25 ms, the longest 4.7 ms; in one go, 116 ms). In the app (worker processes, the tiled demo song's 19,300
+  notes): the new hands taken in over 8-12 frames, none over 35 ms - the longest part `_inputs` (10-16 ms).
+- Measured as above (the 20 biggest files, `--quick`, the editing situations and opening): slow frames 185 -> 53,
+  over 100 ms 45 -> 12. `HandsPanel.on_built` had led 133 of them (8.2 s); the loader (`HandsPanel.background`)
+  leads none - 10 s over all the frames, in their spare time. Opening a file: typical frame 35.6 -> 8.4 ms (the
+  worst file's 96.9 -> 14.0). Slow frames by situation: opening 19 -> 7, drag a note 16 -> 0, velocity line
+  21 -> 0, pedal drawn 23 -> 11, tempo dragged 17 -> 1, a note drawn 16 -> 0, sequential fingering 38 -> 13,
+  select all, Up, undo 35 -> 21. Sequential fingering's typical frame 14.9 -> 17.4 ms: its frames have under 2 ms
+  to spare, and the loader takes its `LOAD_MIN_BUDGET` all the same.
+- What's left: moving every note at once (`Editor.nudge`: 20 slow frames, the worst 243 ms), the hands' inputs
+  gathered after an edit (`HandsPanel._inputs`, a row for every note: 25-50 ms for a long performance - 11), and
+  the pedal lane's cache made again after a pedal is drawn (`cache: pedals`, ~30 ms for 73,000 pedal events - 12).
 
 ## Pianists (pianist.py, hand_editor.py) - added 2026-09-26
 - `Pianist` fields: name, color, anatomy (19 bone ids: mc1-5, pp1-5, mp2-5, dp1-5; in model units, about 1.088 cm each) and behavior.

@@ -57,7 +57,7 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 | `hand_editor.py` | "Pianists & hands" studio (browser, overview - with fingers curled by the wheel, `hands.bend_chain` - anatomy, behaviour pages) |
 | `miditool/` | The fingering editor (from MIDI Tool): a piano-roll MIDI editor - notes, velocity / pedal / tempo lanes, tempo ramps and bake, combining files, fingering profiles, imposing a perfect source, `.miditool` projects, lossless SMF round trip. Its modules below |
 | `miditool/app.py` | `EditorMode` (a mode of `main.App`: `App.edit`): top bar (+ `common.VolumeSlider`, Menu), status line, files, dialogs, impose jobs; `settle` (tests, screenshots); `shared_jobs` (one set of worker processes for the app, stopped by `App.close`) |
-| `miditool/hands_panel.py`, `handsjob.py` | `HandsPanel`: the keyboard and animated hands under the roll (built from the notes, their fingering and the suggestions by `handsjob.build` in a worker process, sent back pickled; `live_poses` - `patient` while paused - / `hands_waiting` / `prepare_hands` like the player), hidden and shown by a translucent arrow or H (app setting `editor_hands`) |
+| `miditool/hands_panel.py`, `handsjob.py` | `HandsPanel`: the keyboard and animated hands under the roll (built from the notes, their fingering and the suggestions by `handsjob.build` in a worker process, sent back as a stream of small pickles sharing one memo - `pack` - and taken in a little each frame in its spare time - `Loader`, `HandsPanel.background` - the old hands let go of the same way, `hands.retire_hands`; `live_poses` - `patient` while paused - / `hands_waiting` / `prepare_hands` like the player), hidden and shown by a translucent arrow or H (app setting `editor_hands`) |
 | `miditool/editor.py`, `render.py`, `lanes.py`, `fingering_ui.py`, `compare.py`, `view.py` | The roll: `Editor` (layout, input, editing, selection, clipboard) with its mixins - drawing, the lanes, fingering (menus, sequential mode, `sugg` from `fingerjob`), the impose review; `Axis` (eased scroll / zoom) |
 | `miditool/document.py`, `smf.py`, `timing.py`, `tempo.py`, `combine.py`, `project.py` | `Document` (notes with their fingering marker, every other event kept; transactions + undo; `export` verified by reading back; `from_song`), lossless SMF, tempo / meter maps, tempo keyframes and ramps, overlay / append, project files |
 | `miditool/fingerjob.py`, `profiles.py`, `jobs.py`, `impose.py`, `cleaner/` | Worker-process jobs (no pygame): the planner on plain data (`suggest`, `resolve`, `difficulty`), fingering profiles (`ProfileStore` in `pianists/fingering profiles`; a profile goes on top of the active pianist, `planner_input` / `prepare`), the pool (`INLINE` for tests), impose (the Human MIDI Cleaner's alignment and plan) |
@@ -93,10 +93,15 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
   a thread of the app's own would slow every frame while it ran); the suggestions come from `fingerjob.suggest` in
   one too (`jobs.py`, "spawn") - keep pygame drawing out of `fingerjob`, `handsjob`, `profiles`, `impose`, `cleaner`,
   and keep every script that opens the editor under `if __name__ == "__main__":`. Tests run the jobs inline
-  (`conftest`: `jobs.INLINE`); `EditorMode.settle()` waits for the fingering and the hands.
+  (`conftest`: `jobs.INLINE`); `EditorMode.settle()` waits for the fingering and the hands. The editor freezes the
+  garbage collector after every edit (`hands.retire_hands`' `gc.freeze`): leave nothing in a reference cycle
+  (`handsjob.Loader`: no bound methods on its unpickler, `close` one given up) - it'd be kept until the editor is
+  left.
 - `HandAnimator` pickles (the editor's hands come back from the worker): many of its tables are keyed by
-  `id(note)`, and `__setstate__` keys them again by the unpickled notes' ids (`_remap_ids`: top-level dicts and
-  sets). Keep anything you add that holds ids at the top level of the animator, and no lambdas on it (`same_pitch`).
+  `id(note)`, and `__setstate__` (a plain pickle) or `handsjob.Loader._rekey` (the editor's stream) keys them again
+  by the unpickled notes' ids (`_remap_ids`: top-level dicts and sets). Keep anything you add that holds ids at the
+  top level of the animator, and no lambdas on it (`same_pitch`). A table over the whole song the hands make the
+  first time they're drawn belongs in `song_tables` (made in the worker, not in the editor's frame).
 - The editor's frames must cost what's on the screen, not the whole document - a performance has 25,000 notes and
   70,000 pedal events, a piano-midi.de file thousands of tempo changes. Every note change goes through `put_note` /
   `remove_note` / undo so the note index is patched (`NoteIndex.patched`, `_touched_notes(ids)`), not made anew;

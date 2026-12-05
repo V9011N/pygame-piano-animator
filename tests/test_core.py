@@ -1495,8 +1495,18 @@ def test_the_shadow_layer_is_cleared_where_it_was_drawn():
     assert after == shot([second])
 
 
-def test_hands_pickle_and_pose_as_they_did():
-    """The fingering editor builds its hands in a worker process and gets them pickled: the tables keyed by
+def _flat_pose(v):
+    """A pose (hands.HandAnimator.pose) as plain nested lists, floats rounded - to compare two."""
+    if isinstance(v, dict):
+        return [(k, _flat_pose(x)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0])) if k != "anim"]
+    if isinstance(v, (list, tuple)):
+        return [_flat_pose(x) for x in v]
+    return round(v, 6) if isinstance(v, float) else v if isinstance(v, (int, str, bool, type(None))) else None
+
+
+def test_hands_pickle_and_pose_as_they_did(monkeypatch):
+    """The fingering editor builds its hands in a worker process and gets them pickled - as a stream of small
+    pickles (handsjob.pack), taken in a little at a time (handsjob.Loader), or in one go: the tables keyed by
     id(note) are keyed again by the new notes' ids, and every pose (exact and quick) comes out the same."""
     import pickle
     import pygame
@@ -1505,27 +1515,111 @@ def test_hands_pickle_and_pose_as_they_did():
     pygame.init()
     s = midi_loader.load_song(midi_path("demo_song.mid"))
     an = hands.build_hands(s)
-    s2, an2 = handsjob.load(pickle.dumps((s, an), protocol=pickle.HIGHEST_PROTOCOL))
-    for h in an:
-        assert set(an2[h].fingering) == {id(n) for n in s2.notes if n.hand == h} - set(an2[h].gliss_ids)
-        assert an2[h].partner is an2[RIGHT if h == LEFT else LEFT]
+    routes = [pickle.loads(pickle.dumps((s, an), protocol=pickle.HIGHEST_PROTOCOL)),     # (__setstate__)
+              handsjob.load(handsjob.pack(s, an))]
+    # small pieces (a long performance's are PIECE long): the notes, the big tables and their elements sent ahead
+    # in many, the id tables keyed again a few entries at a time - one part a step, as in frames with no time spare
+    monkeypatch.setattr(handsjob, "PIECE", 16)
+    monkeypatch.setattr(handsjob, "REKEY", 40)
+    loader = handsjob.Loader(handsjob.pack(s, an))
+    steps = 1
+    while not loader.step(0.0):
+        steps += 1
+    assert steps > 60
+    routes.append((loader.song, loader.hands))
     kb = common.Keyboard(common.bottom_layout((1400, 860))[0])
-
-    def flat(v):
-        if isinstance(v, dict):
-            return [(k, flat(x)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0])) if k != "anim"]
-        if isinstance(v, (list, tuple)):
-            return [flat(x) for x in v]
-        return round(v, 6) if isinstance(v, float) else v if isinstance(v, (int, str, bool, type(None))) else None
-    for t in (0.5, 3.0, 7.25, 11.0, 15.5):
+    for s2, an2 in routes:
+        assert len(s2.notes) == len(s.notes) and not set(map(id, s2.notes)) & set(map(id, s.notes))
         for h in an:
-            assert flat(an[h].pose(t, kb)) == flat(an2[h].pose(t, kb))
-            assert flat(an[h].pose(t, kb, quick=True)) == flat(an2[h].pose(t, kb, quick=True))
-    # built as the editor builds them (handsjob.build: in a worker, the whole song's crossings worked out first)
+            assert set(an2[h].fingering) == {id(n) for n in s2.notes if n.hand == h} - set(an2[h].gliss_ids)
+            assert an2[h].partner is an2[RIGHT if h == LEFT else LEFT] and an2[h].song is s2
+        for t in (0.5, 3.0, 7.25, 11.0, 15.5):
+            for h in an:
+                assert _flat_pose(an[h].pose(t, kb)) == _flat_pose(an2[h].pose(t, kb))
+                assert _flat_pose(an[h].pose(t, kb, quick=True)) == _flat_pose(an2[h].pose(t, kb, quick=True))
+    # built as the editor builds them (handsjob.build: in a worker, the whole song's crossings and each hand's
+    # tables over the song worked out first - not in the editor's first frame with them)
     rows = [(n.pitch, n.start, n.end, n.velocity, n.track, n.hand, an[n.hand].finger_for(n), n.gliss)
             for n in s.notes]
     s3, an3 = handsjob.load(handsjob.build(rows, s.raw_controls, s.duration))
     assert getattr(s3, "_crossings", None) is not None and set(an3) == {RIGHT, LEFT}
+    ids = {id(n) for n in s3.notes}
+    for a in an3.values():
+        assert a._group_of and set(a._group_of) <= ids and set(a._end_of_f) <= ids and a._strike_list
+
+
+def test_old_hands_are_let_go_of_a_little_at_a_time(monkeypatch):
+    """The editor's last hands, replaced after an edit, are let go of a little each frame (hands.retire_hands:
+    freed in one go, a long performance's took 5-20 ms) - at least a part each call, however short the time -
+    until nothing is left of them; nothing of the hands that replaced them is touched."""
+    import pygame
+    import common
+    from miditool import handsjob
+    pygame.init()
+    s = midi_loader.load_song(midi_path("demo_song.mid"))
+    an = hands.build_hands(s)
+    data = handsjob.pack(s, an)
+    kb = common.Keyboard(common.bottom_layout((1400, 860))[0])
+    old_song, old = handsjob.load(data)
+    new_song, new = handsjob.load(data)
+    for t in (2.0, 9.0):                                  # (the old ones drawn: their caches filled)
+        for h in old:
+            old[h].pose(t, kb)
+    monkeypatch.setattr(hands, "RETIRE_PIECE", 16)         # (a long performance's tables are many pieces long)
+    notes = old_song.notes
+    pending = [*old.values(), old_song]
+    calls = 1
+    while not hands.retire_hands(pending, 0.0):
+        calls += 1
+    assert calls > 30 and not pending and not notes
+    assert all(not vars(a) for a in old.values()) and not vars(old_song)
+    for t in (0.5, 7.25, 15.5):
+        for h in an:
+            assert _flat_pose(an[h].pose(t, kb)) == _flat_pose(new[h].pose(t, kb))
+    # given all the time it needs (no budget): all of it in one call
+    pending = [*new.values(), new_song]
+    assert hands.retire_hands(pending) and not pending and all(not vars(a) for a in new.values())
+
+
+def test_the_hands_loader_leaves_nothing_behind():
+    """A handsjob.Loader done, or given up partway (close: newer hands came, another document), is freed as soon as
+    it's dropped, with what it made - the editor keeps what's alive out of the garbage collector's passes after
+    every edit (gc.freeze in hands.retire_hands), so a cycle through it, its unpickler's memo holding every object
+    it made, was kept for good: a whole copy of the hands for each edit."""
+    import gc
+    import weakref
+    import pygame
+    from miditool import handsjob
+    pygame.init()
+    s = midi_loader.load_song(midi_path("demo_song.mid"))
+    data = handsjob.pack(s, hands.build_hands(s))
+    gc.collect()
+    gc.disable()                                          # (freed by reference counts alone, or not at all)
+    try:
+        ld = handsjob.Loader(data)
+        while not ld.step(0.001):
+            pass
+        song, hs, gone = ld.song, ld.hands, weakref.ref(ld)
+        del ld
+        assert gone() is None
+        note = weakref.ref(song.notes[0])
+        pending = [*hs.values(), song]
+        del song, hs
+        assert hands.retire_hands(pending) and note() is None
+        for parts in (1, 3, 40, 200):
+            ld = handsjob.Loader(data)
+            for _ in range(parts):
+                ld.step(0.0)
+            made = [weakref.ref(x) for x in ld._u.memo.copy().values() if isinstance(x, midi_loader.Note)][:5]
+            if parts == 40:
+                assert ld._jobs and made                  # (partway: work waiting - it holds the loader - notes made)
+            ld.close()
+            gone = weakref.ref(ld)
+            del ld
+            assert gone() is None and all(m() is None for m in made)
+    finally:
+        gc.unfreeze()
+        gc.enable()
 
 
 def test_paused_hands_wait_for_the_exact_pose():

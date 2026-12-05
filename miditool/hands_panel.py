@@ -19,6 +19,9 @@ them meanwhile (hands_waiting).
 """
 from __future__ import annotations
 
+import math
+import time
+
 import pygame
 
 import pianist as pianists
@@ -35,6 +38,7 @@ STRIP_H = 20                 # the hidden panel's strip at the bottom (its arrow
 ARROW_W, ARROW_H = 46, 16
 ARROW_ALPHA, ARROW_HOVER_ALPHA = 105, 215
 REBUILD_DEBOUNCE = 0.25      # s after the last change before the hands are built again
+LOAD_MIN_BUDGET = 0.002      # s of each frame at least, while new hands are taken in or old ones let go of
 
 
 class HandsPanel:
@@ -46,6 +50,8 @@ class HandsPanel:
         self.perf = None
         self.built_for = None            # the key (_key) the hands on screen were built for
         self._asked = None               # the key of the last build asked for (handsjob.build in a worker)
+        self._loading = None             # (key, handsjob.Loader): new hands being taken in, a little each frame
+        self._retiring = []              # the last hands (and their song...) being let go of, a little each frame
         self._wait = 0.0
         self._pose_state = {}            # (hands.live_poses)
         self.waiting = False             # (hands.hands_waiting: playback holds for the exact pose)
@@ -127,6 +133,11 @@ class HandsPanel:
     def update(self, dt):
         """Ask for the hands to be built (handsjob.build) once the suggestions are ready for what's on the roll."""
         ed = self.mode.editor
+        if self.built_for is not None and self.built_for[0] != ed.doc.serial:
+            # another document: the last one's hands go now (not shown playing this one's notes meanwhile)
+            self._retiring += [x for x in [*self.anims.values(), self.song, self.perf] if x is not None]
+            self.song, self.anims, self.perf, self.built_for = None, {}, None, None
+            self._pose_state = {}
         if not self.shown or not ed.suggestions_ready() and ed.doc.notes:
             return
         key = self._key()
@@ -143,21 +154,60 @@ class HandsPanel:
         self.mode.jobs.request("hands", handsjob.build, self._inputs, token=key)
 
     def on_built(self, token, result, error):
-        """The hands built (EditorMode.on_job): on screen from now on - also when the roll changed meanwhile
-        (they're asked for again then)."""
+        """
+        The hands built (EditorMode.on_job): taken in a little each frame (handsjob.Loader, in the frame's spare
+        time: background) and then on screen - also when the roll changed meanwhile (they're asked for again
+        then). Hands still being taken in give way to these.
+        """
         if token[0] != self.mode.editor.doc.serial:
             return                                      # (another document's: one since closed)
+        self._drop_loading()
         if error is not None:
             self.mode.say(f"Couldn't build the hands: {error}")
+            self.built_for = token
         else:
-            old = list(self.anims.values())
-            self.song, self.anims = handsjob.load(result)
-            self.perf = Performance.from_animators(self.anims.values()) if self.anims else None
-            self._pose_state = {}
-            retire_hands(old)
-        self.built_for = token
+            self._loading = (token, handsjob.Loader(result))
         if self._asked is not None and self._asked != token and not self.mode.jobs.busy("hands"):
             self._asked = None                          # (what was asked for later can't come: ask again)
+
+    def _drop_loading(self):
+        """New hands being taken in no longer wanted (newer ones came, another document): given up."""
+        if self._loading is not None:
+            self._loading[1].close()
+            self._loading = None
+
+    def _swap(self, token, loader):
+        """The new hands in, the last ones (with their song and performance) to be let go of (background)."""
+        self._retiring += [x for x in [*self.anims.values(), self.song, self.perf] if x is not None]
+        self.song, self.anims = loader.song, loader.hands
+        self.perf = Performance.from_animators(self.anims.values()) if self.anims else None
+        self._pose_state = {}
+        self.built_for = token
+
+    def background(self, budget):
+        """
+        New hands taken in and old ones let go of, for about `budget` seconds (at least LOAD_MIN_BUDGET while
+        there's any of it: without spare time they'd never come); returns what's left of the budget.
+        """
+        if self._loading is None and not self._retiring:
+            return budget
+        t0 = time.perf_counter()
+        b = max(budget, LOAD_MIN_BUDGET)
+        if self._loading is not None and self._loading[0][0] != self.mode.editor.doc.serial:
+            self._drop_loading()                        # (another document's: one since closed)
+        if self._loading is not None:
+            token, loader = self._loading
+            if loader.step(b):
+                self._loading = None
+                self._swap(token, loader)
+        if self._retiring:
+            retire_hands(self._retiring, b - (time.perf_counter() - t0))
+        return budget - (time.perf_counter() - t0)
+
+    def finish(self):
+        """All of it now - new hands taken in, old ones let go of (EditorMode.settle: tests, a screenshot)."""
+        while self._loading is not None or self._retiring:
+            self.background(math.inf)
 
     @property
     def building(self):
@@ -178,6 +228,7 @@ class HandsPanel:
         HOLD_BUDGET while playback waits for them (hold), as the player's. (Paused, the quick pose stands in until
         they're done: no hurry, the frame rate kept.)
         """
+        budget = self.background(budget)
         if self.ready() and not scrubbing:
             prepare_hands(self.anims.values(), t, self.keyboard, max(budget, HOLD_BUDGET) if self.waiting else budget)
 

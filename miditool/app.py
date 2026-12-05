@@ -1,5 +1,5 @@
 """
-app.py - The fingering editor's screen (Hand-thesia's "Fingering editor"): the
+app.py - The MIDI Editor's screen (the main menu's "MIDI Editor"): the
 top bar, the status line, files, and the keyboard and hands under the roll.
 
 EditorMode is one of Hand-thesia's modes (main.App runs it: handle_event,
@@ -244,9 +244,12 @@ class EditorMode:
         self.panel.update(dt)
 
     def idle(self, budget):
-        """The frame's spare time (main.App.run): the hands work ahead."""
+        """The frame's spare time (main.App.run): the hands work ahead - hidden, new ones are still taken in and
+        old ones let go of (HandsPanel.background)."""
         if self.panel.shown:
             self.panel.idle(self.hands_time(), budget, self.scrubbing())
+        else:
+            self.panel.background(budget)
 
     def leave(self):
         self.player.stop()
@@ -268,6 +271,7 @@ class EditorMode:
         while time.perf_counter() - t0 < timeout:
             ed._fing_wait = self.panel._wait = 1.0          # (no waiting for more edits here)
             self.update(0.0)
+            self.panel.finish()
             if not ed.doc.notes or not self.panel.shown:
                 break
             if ed.suggestions_ready() and self.panel.built_for == self.panel._key():

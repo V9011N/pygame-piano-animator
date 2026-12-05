@@ -1,15 +1,15 @@
 """
-main.py - Hand-thesia: falling-notes player and fingering editor, built on Pygame.
+main.py - Hand-thesia: falling-notes player and MIDI editor (with fingering), built on Pygame.
 
     python main.py                  # main menu
     python main.py song.mid         # play a file straight away (falling notes)
-    python main.py song.mid --edit  # open a file in the fingering editor
+    python main.py song.mid --edit  # open a file in the MIDI Editor
     python main.py song.mid --no-sound --speed 0.75
     python main.py song.mid --screenshot frame.png --at 12.5   # save one frame and exit
 
 Main menu
     Play a MIDI file    browse for a file and watch it in falling-notes mode
-    Fingering editor    browse for a file, edit its notes and fingering, export it
+    MIDI Editor         browse for a file, edit its notes, fingering and more, export it
     Pianists & hands    create pianists (hand anatomy, colour, technique) and
                         choose the active one, used for the hands everywhere
 
@@ -30,7 +30,7 @@ the MIDI synth, or a recording synced to the notes - its speed chosen
 first and fixed. With a recording, its waveform runs under the top bar:
 drag it (Shift: finer) or press , / . (Shift: x10) to line it up.
 
-The fingering editor (a piano-roll MIDI editor: notes, velocities, pedals,
+The MIDI Editor (a piano-roll MIDI editor: notes, velocities, pedals,
 tempo, fingering) is the miditool package; its controls are listed in
 miditool/editor.py and in the editor itself (F1).
 
@@ -1124,8 +1124,8 @@ class MainMenu:
         self.buttons = [
             Button("Play a MIDI file", "play", font="button", key_hint="P",
                    sub="Browse for a file and watch it in falling-notes mode"),
-            Button("Fingering editor", "edit", font="button", key_hint="E",
-                   sub="Open a MIDI file, fine-tune its fingering and export it"),
+            Button("MIDI Editor", "edit", font="button", key_hint="E",
+                   sub="General MIDI Editor including fingering editing, MIDI imposing, and more"),
             Button("Recent", "recent", font="button", key_hint="R", sub=""),
             Button("Pianists & hands", "pianists", font="button", key_hint="H",
                    sub="Create pianists: hand anatomy, colour and technique; choose the active one"),
@@ -1651,10 +1651,10 @@ def _set_window_icon():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hand-thesia: falling notes and fingering editor")
+    parser = argparse.ArgumentParser(description="Hand-thesia: falling notes and a MIDI editor")
     parser.add_argument("--version", action="version", version=f"Hand-thesia {VERSION}")
     parser.add_argument("midi", nargs="?", help="MIDI file to open straight away")
-    parser.add_argument("--edit", action="store_true", help="open the file in the fingering editor")
+    parser.add_argument("--edit", action="store_true", help="open the file in the MIDI Editor")
     parser.add_argument("--no-sound", action="store_true", help="don't play through the MIDI synth")
     parser.add_argument("--speed", type=float, default=1.0, help="playback speed (1.0 = normal)")
     parser.add_argument("--screenshot", metavar="PNG", help="render one frame to this file and exit")

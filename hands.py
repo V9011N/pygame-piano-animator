@@ -546,17 +546,41 @@ def settle_heap():
     gc.freeze()
 
 
-def retire_hands(animators):
+RETIRE_PIECE = 400          # items let go of at a time (retire_hands)
+
+
+def retire_hands(pending, budget=math.inf):
     """
-    Hands replaced by new ones (the fingering editor builds them again after each edit): everything they hold is
-    let go of now - their references cleared, the cycles through them (their partners, the work ahead's jobs)
-    broken - so it's freed at once, without settle_heap's full garbage collection to find it (40-90 ms for a
-    long piece); then what's alive is kept out of the collector's full passes (gc.freeze), as settle_heap does.
+    Let go of what hands replaced by new ones held (the fingering editor builds them again after each edit), a
+    little at a time: `pending` - the animators, their song, anything else only they used (it's emptied in place)
+    - has its objects' attributes cleared and any big list, dict or set among them emptied RETIRE_PIECE items at a
+    time, for about `budget` seconds (freed in one go, a long performance's took 5-20 ms). That breaks the cycles
+    through the hands (their partners, the work ahead's jobs), so it's all freed without settle_heap's full garbage
+    collection (40-90 ms). True once it's all gone - and then what's alive is kept out of the collector's full
+    passes (gc.freeze), as settle_heap does.
     """
+    end = time.perf_counter() + budget
+    while pending:
+        top = pending[-1]
+        if isinstance(top, list) and top:
+            del top[-RETIRE_PIECE:]
+        elif isinstance(top, dict) and top:
+            for _ in range(min(RETIRE_PIECE, len(top))):
+                top.popitem()
+        elif isinstance(top, set) and top:
+            for _ in range(min(RETIRE_PIECE, len(top))):
+                top.pop()
+        elif not isinstance(top, (list, dict, set)) and getattr(top, "__dict__", None):
+            _, v = top.__dict__.popitem()
+            if isinstance(v, (list, dict, set)) and len(v) > RETIRE_PIECE:
+                pending.append(v)
+        else:
+            pending.pop()
+        if pending and time.perf_counter() >= end:     # (at least a part each call: no spare time, still on)
+            return False
     import gc
-    for a in list(animators):
-        a.__dict__.clear()
     gc.freeze()
+    return True
 
 
 def pair_hands(animators):
@@ -2000,9 +2024,7 @@ class HandAnimator:
         comp, low = self._run_w(t), self._low(t)
         tw, tr = self._trem_w(t)
         if self._group_of is None:
-            self._group_of = {id(m): gi for gi, (_, ns) in enumerate(self.groups) for m in ns}
-            self._end_of_f = {id(m): self.finger_ends[f][i] for f, ns in self.by_finger.items()
-                              for i, m in enumerate(ns)}
+            self.song_tables()
         go = self._group_of
         down = [m for m in (self._held_note(g, t) for g in range(1, 6)) if m is not None]
         held = {go.get(id(m)) for m in down}
@@ -3820,6 +3842,19 @@ class HandAnimator:
             fx, fy = W(self._finger_pose(t, kb))
             return fx, fy, d0[0] * w, d0[1] * w
         return None
+
+    def song_tables(self):
+        """
+        The tables over the whole song the hand looks things up in (which chord each note is in, when its finger
+        lets go, the strikes in order) - made the first time they're needed, or ahead of time: the fingering
+        editor's hands are built in a worker process, which makes them before sending the hands (15 ms for a
+        long performance's in the frame that first drew them).
+        """
+        if self._group_of is None:
+            self._group_of = {id(m): gi for gi, (_, ns) in enumerate(self.groups) for m in ns}
+            self._end_of_f = {id(m): self.finger_ends[f][i] for f, ns in self.by_finger.items()
+                              for i, m in enumerate(ns)}
+        self._strikes()
 
     def _strikes(self):
         """[(struck, let go)] of the hand's fingered notes, by when struck."""

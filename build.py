@@ -136,7 +136,7 @@ def command(console=False, tcl_tk=()):
         "--product-name=Hand-thesia",
         f"--product-version={numeric_version()}",
         f"--file-version={numeric_version()}",
-        "--file-description=Hand-thesia - falling notes, animated hands and a fingering editor",
+        "--file-description=Hand-thesia - falling notes, animated hands and a MIDI editor",
         "--company-name=Hand-thesia",
         "--copyright=Hand-thesia",
     ]

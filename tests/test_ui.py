@@ -84,6 +84,61 @@ def test_editor_plays_its_fingering_with_the_hands_and_hides_them(screen):
     assert isinstance(app.mode, main.MainMenu)
 
 
+def test_new_hands_are_taken_in_a_little_each_frame(screen, monkeypatch):
+    """After an edit the hands come back from their worker in small pieces, taken in in the frames' spare time
+    (HandsPanel.background) - unpickled in one go, a long piece's held up a frame for 60-200 ms - and the old ones
+    are let go of the same way."""
+    from midi_loader import RIGHT
+    from miditool import hands_panel
+    from miditool.document import note_with
+    monkeypatch.setattr(hands_panel, "LOAD_MIN_BUDGET", 0.0)   # (a part a call: as with no spare time at all)
+    app = app_on(screen)
+    app.edit(midi_path("demo_song.mid"))
+    mode = app.mode
+    mode.settle()
+    ed, panel = mode.editor, mode.panel
+    old = dict(panel.anims)
+    n = min(ed.doc.notes.values(), key=lambda n: n.start)
+
+    def edit(velocity):
+        ed.doc.put_note(note_with(n, velocity=velocity))  # (an edit: the hands built again)
+        for _ in range(6):                                # (the suggestions, then the hands' job: run inline here)
+            ed._fing_wait = panel._wait = 1.0
+            mode.update(0.0)
+    edit(max(1, n.velocity - 10))
+    assert panel._loading is not None and panel.anims == old and panel.building
+    mode.render()                                         # (the last hands drawn meanwhile)
+    steps = 0
+    while panel._loading is not None:
+        panel.background(0.0)                             # (no spare time: a part each frame, still)
+        steps += 1
+    assert steps > 5 and set(panel.anims) == set(old) and all(panel.anims[h] is not old[h] for h in old)
+    assert panel.built_for == panel._key() and not panel.building
+    assert old[RIGHT].__dict__                            # (the old ones go a little at a time too -
+    panel.toggle()                                        # also with the hands hidden)
+    while panel._retiring:
+        mode.idle(0.0)
+    assert all(not vars(a) for a in old.values())
+    panel.toggle()
+    mode.idle(0.01)
+    mode.render()
+    # another file opened meanwhile: the last one's hands go at once (not shown playing its notes), and new ones
+    # still being taken in for it are dropped
+    edit(max(1, n.velocity - 20))
+    assert panel._loading is not None
+    shown = dict(panel.anims)
+    mode.open_path(midi_path("demo_song.mid"))
+    mode.update(0.0)
+    assert not panel.anims and panel.song is None and panel.built_for is None and panel._retiring
+    mode.render()
+    mode.idle(0.0)
+    assert panel._loading is None
+    mode.settle()
+    assert set(panel.anims) == set(old) and panel.built_for == panel._key() and not panel._retiring
+    assert all(not vars(a) for a in shown.values())
+    mode.render()
+
+
 def test_nail_shrinks_to_the_tip_and_goes_as_the_finger_curls():
     # measured on the author's hand: the whole nail shows with the last phalanx
     # pointing down to ~45 deg, a short cap at the very end by ~60, none from ~75

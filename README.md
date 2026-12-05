@@ -30,7 +30,7 @@ editable by hand.
 - **Procedural hands**: inverse kinematics per finger, crossings, thumb-unders, hand
   crossings (the crossing hand always goes over), wrist bounce on repeated chords and forearm
   rotation in tremolos.
-- **Fingering editor**: a piano-roll MIDI editor above the keyboard and animated hands (a small
+- **MIDI Editor** (with fingering): a piano-roll MIDI editor above the keyboard and animated hands (a small
   arrow, or H, hides them). Add, move, resize and delete notes; edit velocities, pedals and tempo
   (ramps, bake) in lanes under the roll; open another file on top or append it; impose a clean
   "perfect source" on a played file; save projects (.miditool). Right-click to set hand and finger,
@@ -38,7 +38,7 @@ editable by hand.
   planner suggest the rest (F shows it; fingering profiles choose how scales, octaves, thirds...
   are fingered). Exports the MIDI file with the fingering embedded, everything else kept as it was.
 - **Recent**: the main menu lists the last five setups you opened - a MIDI file with its soundfont or
-  synced recording, or a file in the fingering editor - to open again in one click.
+  synced recording, or a file in the MIDI Editor - to open again in one click.
 - **Settings**: drag the keyboard higher or lower on the screen, choose realistic or equal keys,
   cap the frame rate (24-240 fps, or uncapped), choose a soundfont (.sf2 / .sf3) to play the notes
   with instead of the system's MIDI synth, choose the interface font (any installed font or a font
@@ -68,7 +68,7 @@ python -m venv .venv
 pip install -r requirements.txt
 python main.py                   # main menu
 python main.py song.mid          # play a file straight away
-python main.py song.mid --edit   # open it in the fingering editor
+python main.py song.mid --edit   # open it in the MIDI Editor
 ```
 
 Switching an existing install from `pygame` to `pygame-ce` (both install as `import pygame`, so

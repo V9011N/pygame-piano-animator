@@ -190,10 +190,10 @@ BEHAVIORS = [
     dict(id="glissando", group="Glissandos", label="Glissandos", kind="options", default="on",
          options=[("on", "Detect and slide them", "A quick string of all-white or all-black keys going one "
                    "way is played as a glissando: the backs of the fingers slide along the keys"),
-                  ("off", "Finger every note", "Only glissandos marked in the file (fingering editor) "
+                  ("off", "Finger every note", "Only glissandos marked in the file (MIDI Editor) "
                    "are slid; everything else is fingered")],
          desc="Whether this pianist spots glissandos and slides them. Glissandos marked in the file "
-              "(\"g\" in the fingering editor) are always slid."),
+              "(\"g\" in the MIDI Editor) are always slid."),
     dict(id="gliss_gap", group="Glissandos", label="Glissando: longest gap between notes", kind="slider",
          min=0.025, max=0.10, default=0.05, step=0.005, fmt=_ms, lo="Only the fastest", hi="Slower ones too",
          desc="A string of keys counts as a glissando only if each note comes at most this long after the "
