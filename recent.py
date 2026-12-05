@@ -6,7 +6,7 @@ newest first, RECENT_MAX at most:
 
   {"mode": "play", "midi": path, "soundfont": path or None}       the synth (None: the system's)
   {"mode": "play", "midi": path, "audio": path, "speed": 0.75}     a synced recording at its speed
-  {"mode": "edit", "midi": path}                                   the fingering editor
+  {"mode": "edit", "midi": path}                                   the MIDI Editor (a MIDI file or its project)
 
 Launching one again moves it to the top; the same files with another speed
 or soundfont count as the same setup (the newest kept).
@@ -79,7 +79,7 @@ def describe(entry):
     """(title, subtitle) to show for a setup."""
     name = os.path.basename(entry.get("midi") or "?")
     if entry.get("mode") == "edit":
-        return name, "Fingering editor"
+        return name, "MIDI Editor  ·  project" if name.lower().endswith(".miditool") else "MIDI Editor"
     if entry.get("audio"):
         speed = int(round(100 * float(entry.get("speed") or 1.0)))
         return name, f"Play  ·  synced to {os.path.basename(entry['audio'])} at {speed}%"

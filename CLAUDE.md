@@ -8,8 +8,9 @@ changing a subsystem, and update it when you change behaviour.
 
 A pygame app that plays MIDI files as falling notes above an 88-key keyboard, with
 procedurally animated hands (seen from above) whose fingering is planned automatically, plus a
-fingering editor and a pianist/hand editor. Flat module layout at the repository root; modules
-import each other by name.
+fingering editor (a piano-roll MIDI editor, the `miditool` package) and a pianist/hand editor. Flat
+module layout at the repository root, modules importing each other by name - except the editor,
+a package with relative imports that uses the root modules by name.
 
 ## Run
 
@@ -36,7 +37,7 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 
 | File | Role |
 |---|---|
-| `main.py` | `App` (window, synth, mode switching, frame clock, performance overlay, `open_recent`), `MainMenu` (+ `RecentView`), `Visualizer` (falling notes) |
+| `main.py` | `App` (window, synth, mode switching, frame clock, performance overlay, `open_recent`, `open_file`: a MIDI Editor project to the editor, anything else to play), `MainMenu` (+ `RecentView`), `Visualizer` (falling notes) |
 | `app_settings.py` | `SettingsScreen`: keyboard position (dragged; `common.set_keyboard_place`), keyboard type, frame rate cap (`App.set_fps_cap`), performance overlay, soundfont (`App.set_soundfont`), font (`App.set_font`, `FontPicker`) |
 | `sf_synth.py` | A chosen soundfont: `SoundfontOut` (MidiOut's interface, the pedals played here) driving `sf2.Synth` in a process of its own (`_player_process`, `RemoteSynth` over a pipe), `MixerStream` (its sound through pygame's mixer), `make_synth` (falls back to the system synth) |
 | `sf2.py` | The built-in SoundFont player (.sf2 / .sf3) in numpy: zones, loops, volume envelope; no compiled package |
@@ -54,13 +55,20 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 | `skins.py` | Skinned hand drawing (cartoon, gloves, robot) from the pose structure |
 | `pianist.py` | `Pianist` model (anatomy, behaviour settings, skin), storage in `pianists/` |
 | `hand_editor.py` | "Pianists & hands" studio (browser, overview - with fingers curled by the wheel, `hands.bend_chain` - anatomy, behaviour pages) |
-| `editor.py` | Fingering editor (piano roll, context menus, undo, sequential mode, difficulty, export) |
+| `miditool/` | The fingering editor (from MIDI Tool): a piano-roll MIDI editor - notes, velocity / pedal / tempo lanes, tempo ramps and bake, combining files, fingering profiles, imposing a perfect source, `.miditool` projects, lossless SMF round trip. Its modules below |
+| `miditool/app.py` | `EditorMode` (a mode of `main.App`: `App.edit`): top bar (+ `common.VolumeSlider`, Menu), status line, files, dialogs, impose jobs; `settle` (tests, screenshots); `shared_jobs` (one set of worker processes for the app, stopped by `App.close`) |
+| `miditool/hands_panel.py`, `handsjob.py` | `HandsPanel`: the keyboard and animated hands under the roll (built from the notes, their fingering and the suggestions by `handsjob.build` in a worker process, sent back as a stream of small pickles sharing one memo - `pack` - and taken in a little each frame in its spare time - `Loader`, `HandsPanel.background` - the old hands let go of the same way, `hands.retire_hands`; `live_poses` - `patient` while paused - / `hands_waiting` / `prepare_hands` like the player), hidden and shown by a translucent arrow or H (app setting `editor_hands`) |
+| `miditool/editor.py`, `render.py`, `lanes.py`, `fingering_ui.py`, `compare.py`, `view.py` | The roll: `Editor` (layout, input, editing, selection, clipboard) with its mixins - drawing, the lanes, fingering (menus, sequential mode, `sugg` from `fingerjob`), the impose review; `Axis` (eased scroll / zoom) |
+| `miditool/document.py`, `smf.py`, `timing.py`, `tempo.py`, `combine.py`, `project.py` | `Document` (notes with their fingering marker, every other event kept; transactions + undo; `export` verified by reading back; `from_song`), lossless SMF, tempo / meter maps, tempo keyframes and ramps, overlay / append, project files |
+| `miditool/fingerjob.py`, `profiles.py`, `jobs.py`, `impose.py`, `cleaner/` | Worker-process jobs (no pygame): the planner on plain data (`suggest`, `resolve`, `difficulty`), fingering profiles (`ProfileStore` in `pianists/fingering profiles`; a profile goes on top of the active pianist, `planner_input` / `prepare`), the pool (`INLINE` for tests), impose (the Human MIDI Cleaner's alignment and plan) |
+| `miditool/playback.py`, `widgets.py`, `theme.py`, `helpview.py`, `filedialogs.py` | `Player` through `HostOut` (Hand-thesia's synth: hand channels, pedals), the editor's widgets, colours and `px()` (fonts via `common.ui_font`), the F1 page, tkinter dialogs |
 | `paths.py` | Where bundled files are (`resource()`) and where the user's data goes (`DATA_DIR`: beside the code from source; `%APPDATA%\Hand-thesia` or a portable `pianists` folder beside the .exe when compiled) |
 | `build.py` | Nuitka single-file build (`dist/Hand-thesia.exe`); `requirements-build.txt`, `assets/` (icon, from `tools/make_icon.py`) |
 | `version.py` | `VERSION` (`vYY.MAJOR.MINOR`, e.g. `v26.1.0`), shown in the window title and bottom-left corner |
 | `anim_check.py` | Does the drawn hand match what's played: `check_song` (notes with no finger, tips pulled onto / off their keys, late strikes; anatomy / speed / solver) |
 | `tools/maestro_check.py` | `anim_check` over every MIDI file in a folder (the MAESTRO dataset, renamed files + rename map), in parallel, resumable, live progress; report.md + incidents.csv |
 | `tools/maestro_diff.py` | Two maestro_check runs compared: incidents fixed / new / still there, counted by pattern (coarse: hand, category, what; fine: + keys, register, size, fingers) |
+| `tools/editor_check.py` | Every MIDI file in a folder opened in the fingering editor offscreen and worked through like a user (view, hover, zoom, whole piece, scroll, play, scrub, fingering, dragging notes and lane values, tempo, select all, draw, sequential fingering, hiding the hands), frame by frame: each situation's typical frame against the files' sizes (what grows with the document), slow frames with the functions and document caches they were spent on; report.md + slow_frames.csv |
 | `tools/perf_check.py` | Every MIDI file in a folder played through the player offscreen, frame by frame (hands only, or `--draw` whole frames; spare time to `Visualizer.idle` as `App.run`), plus load and seek times: hitches grouped into stalls with their song times and the functions they were spent on; report.md + stalls.csv |
 | `tools/regress.py` | A round's checks with history: tests, PIG test split (`pig_eval.TEST`, `summary`), Hanon vs the book, a MAESTRO bench sample vs a baseline run (runs/history.jsonl) |
 | `pig_eval.py`, `learn_weights.py` | PIG benchmark and weight tuning (need the dataset locally) |
@@ -75,9 +83,37 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
   thread behind a progress bar. Never touch the display from the job.
 - Call `hands.pair_hands` on the animators whenever you build them: an idle hand moves out of the playing
   hand's way (`HandAnimator._placed_at`), and `crossing_episodes` assumes it does.
-- `HandAnimator` is rebuilt whenever fingering changes; the editor defers that rebuild while
-  typing in sequential mode (`_rebuild_due`). `editor.notes` is the song's own list - update
-  `editor.index` when replacing a note object.
+- The fingering editor works on a `miditool.document.Document` (ticks; seconds only through `doc.tempo_map()`),
+  not a `MidiSong`: every edit inside `doc.begin(label)` / `doc.commit()` and through `note_with` / `put_note`, so a
+  note's fingering (written as its marker right before its note-on) survives every export - `Document.export`
+  refuses a file that doesn't read back the same. Never change a note's fingering automatically: the planner's
+  suggestions stay in `Editor.sugg` until applied. A `miditool.document.Note` is a tuple of its fields
+  (`NOTE_FIELDS`; a frozen dataclass until v26.1.22.SNAPSHOT-05): equal and hashed by value, never changed in place -
+  but `isinstance(n, tuple)` is true of it, and numpy makes a list of them into a table (take their fields).
+- The editor's hands (`miditool/hands_panel.py`) are rebuilt from the document whenever its notes, timing,
+  fingering, suggestions or the active pianist change (`HandsPanel._key`), in a worker process (`handsjob.build`:
+  a thread of the app's own would slow every frame while it ran); the suggestions come from `fingerjob.suggest` in
+  one too (`jobs.py`, "spawn") - keep pygame drawing out of `fingerjob`, `handsjob`, `profiles`, `impose`, `cleaner`,
+  and keep every script that opens the editor under `if __name__ == "__main__":`. Tests run the jobs inline
+  (`conftest`: `jobs.INLINE`); `EditorMode.settle()` waits for the fingering and the hands. The editor freezes the
+  garbage collector after every edit (`hands.retire_hands`' `gc.freeze`): leave nothing in a reference cycle
+  (`handsjob.Loader`: no bound methods on its unpickler, `close` one given up) - it'd be kept until the editor is
+  left.
+- `HandAnimator` pickles (the editor's hands come back from the worker): many of its tables are keyed by
+  `id(note)`, and `__setstate__` (a plain pickle) or `handsjob.Loader._rekey` (the editor's stream) keys them again
+  by the unpickled notes' ids (`_remap_ids`: top-level dicts and sets). Keep anything you add that holds ids at the
+  top level of the animator, and no lambdas on it (`same_pitch`). A table over the whole song the hands make the
+  first time they're drawn belongs in `song_tables` (made in the worker, not in the editor's frame).
+- The editor's frames must cost what's on the screen, not the whole document - a performance has 25,000 notes and
+  70,000 pedal events, a piano-midi.de file thousands of tempo changes. Every note change goes through `put_note` /
+  `remove_note` / undo so the note index is patched (`NoteIndex.patched`, `_touched_notes(ids)`), not made anew;
+  derive per-frame things from cached data keyed by the narrowest revision (`pedals_rev`, `timing_rev`,
+  `names_rev`...), never loop over all notes or events in a frame. Change many notes at once with `notes_with` /
+  `notes_moved` / `notes_retimed` and `put_notes` / `move_notes` / `remove_notes` (one by one through `note_with`,
+  25,000 took 250 ms; a move shifts the index, `NoteIndex.shifted`; a resize sets its fields, `put_notes(...,
+  fields)`), the garbage collector held off meanwhile (`document._bulk`); what goes to the planner and the hands
+  comes as columns from the index (`planner_columns`: add a note field they need to `INDEX_FIELDS`). Check a change
+  with `tools/editor_check.py`.
 - A drawn finger never points up past its knuckle or rears its knuckle up (`TIP_BELOW_KNUCKLE`, `solve_chain`'s
   `lift_max`), and a chord is rolled when the drawn hand can't hold it (`HandAnimator._chord_fits` decides near the planner's spans,
   either side).
@@ -106,6 +142,9 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 - The frame clock is capped (`MAX_FRAME_DT`) so slow loads never jump the song ahead. With a synced
   recording the player's clock follows the wall clock instead (audio heard at song time t:
   `offset + t / speed`), and the synth is muted.
+- A fingering profile (the editor's Fingering… window) is the active pianist with some behaviour choices and figure
+  firmness on top (`miditool.profiles.planner_pianist`); "Default" is the active pianist as it is. Planner calls in the
+  app's own process (`fingering_ui._resolve`) put the planner back on the active pianist after (`restore_host`).
 - Every fingering weight is user-tunable per pianist (`fingering.FINE_TUNE`, `Pianist.weights`, applied last by
   `apply_pianist`): add any new weight to `FINE_TUNE` (a test checks).
 - Keep the fingering planner deterministic; check changes against the PIG test split

@@ -190,10 +190,10 @@ BEHAVIORS = [
     dict(id="glissando", group="Glissandos", label="Glissandos", kind="options", default="on",
          options=[("on", "Detect and slide them", "A quick string of all-white or all-black keys going one "
                    "way is played as a glissando: the backs of the fingers slide along the keys"),
-                  ("off", "Finger every note", "Only glissandos marked in the file (fingering editor) "
+                  ("off", "Finger every note", "Only glissandos marked in the file (MIDI Editor) "
                    "are slid; everything else is fingered")],
          desc="Whether this pianist spots glissandos and slides them. Glissandos marked in the file "
-              "(\"g\" in the fingering editor) are always slid."),
+              "(\"g\" in the MIDI Editor) are always slid."),
     dict(id="gliss_gap", group="Glissandos", label="Glissando: longest gap between notes", kind="slider",
          min=0.025, max=0.10, default=0.05, step=0.005, fmt=_ms, lo="Only the fastest", hi="Slower ones too",
          desc="A string of keys counts as a glissando only if each note comes at most this long after the "
@@ -248,13 +248,26 @@ BEHAVIORS = [
          default="auto",
          options=[("auto", "Automatic", "Any strong pair (1-2, 1-3, 2-3, 2-4), never 4-5"),
                   ("12", "121212…", ""), ("23", "232323…", ""), ("13", "131313…", ""),
-                  ("14", "141414…", ""), ("1423", "14231423…", "")],
+                  ("24", "242424…", ""), ("14", "141414…", ""), ("1423", "14231423…", "")],
          desc="Fingers for trills (the lower note takes the lower finger numbers)."),
     dict(id="octaves", group="Fingering", label="Octave fingering", kind="options",
          default="4black",
          options=[("4black", "1-5, 4 on black keys", "Hanon: 4 on the black keys in octave passages"),
-                  ("5", "1-5 always", "Thumb and little finger for every octave")],
-         desc="Fingers for octaves (the right hand's; the left hand mirrors it)."),
+                  ("5", "1-5 always", "Thumb and little finger for every octave"),
+                  ("4all", "1-4 always", "Thumb and 4 for every octave - for large hands")],
+         desc="Fingers for octaves (the right hand's; the left hand mirrors it), broken octaves too."),
+    dict(id="thirds", group="Fingering", label="Scales in thirds", kind="options", default="legato",
+         options=[("legato", "Legato (Hanon 52)", "Groups of four and three thirds, crossing to keep them joined"),
+                  ("simple", "1-3  2-4  3-5", "The same three positions over and over, the hand shifting")],
+         desc="Fingers for thirds moving step by step through a key."),
+    dict(id="chrom_thirds", group="Fingering", label="Chromatic thirds", kind="options", default="hanon",
+         options=[("hanon", "Hanon 50", "The printed twelve-step fingering"),
+                  ("simple", "1-3  2-4", "1-3 and 2-4 in turn")],
+         desc="Fingers for thirds moving by semitones."),
+    dict(id="sixths", group="Fingering", label="Sixths", kind="options", default="4black",
+         options=[("4black", "1-5, 4 on black keys", "4 when the top note (the left hand's bottom) is black"),
+                  ("5", "1-5 always", ""), ("4", "1-4 always", "")],
+         desc="Fingers for sixths outside a trill (trills in sixths and fourths stay 1-4 / 2-5)."),
 ]
 BEHAVIOR = {b["id"]: b for b in BEHAVIORS}
 DEFAULT_BEHAVIOR = {b["id"]: b["default"] for b in BEHAVIORS}

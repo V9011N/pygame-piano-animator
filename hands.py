@@ -449,13 +449,16 @@ def prepare_hands(animators, t, kb, budget):
         a.prepare(t, kb, left / (len(anims) - i))
 
 
-def _exact_due(anims, t, kb, scrubbing, state):
+def _exact_due(anims, t, kb, scrubbing, state, patient=False):
     """
     Is it the exact pose's turn (the views' hands: live_poses, hands_waiting)? Not while scrubbed, nor after a jump
     (t moved more than JUMP_T since the last frame, or the view's first) until exact_ready - or HOLD_MAX_T has
-    passed, when it's worked out in the frame. From then on it stays exact while the song plays on: the frames
-    work out what the work ahead hasn't yet, a step at a time (a strict exact_ready, 8 steps ahead, would flicker
-    between the two as the work ahead fell a step behind). `state`: a dict the view keeps for it.
+    passed, when it's worked out in the frame (not `patient`: the song isn't moving - paused - so the quick pose
+    stays until the work ahead has it, however long that takes: worked out in one frame it took 300-600 ms for a
+    long piece's hands, just built again after an edit in the fingering editor). From then on it stays exact while
+    the song plays on: the frames work out what the work ahead hasn't yet, a step at a time (a strict exact_ready,
+    8 steps ahead, would flicker between the two as the work ahead fell a step behind). `state`: a dict the view
+    keeps for it.
     """
     now = time.perf_counter()
     last = state.get("t")
@@ -463,7 +466,7 @@ def _exact_due(anims, t, kb, scrubbing, state):
     if scrubbing or last is None or abs(t - last) > JUMP_T:
         state["since"], state["exact"] = now, False       # (every jump: the wait is timed from the last one)
     if not state["exact"] and not scrubbing:
-        if all(a.exact_ready(t, kb) for a in anims) or now - state.get("since", now) > HOLD_MAX_T:
+        if all(a.exact_ready(t, kb) for a in anims) or (not patient and now - state.get("since", now) > HOLD_MAX_T):
             state["exact"], state["blend_from"] = True, now
     return state["exact"]
 
@@ -479,15 +482,15 @@ def hands_waiting(animators, t, kb, state):
     return not _exact_due(list(animators), t, kb, False, state)
 
 
-def live_poses(animators, t, kb, scrubbing, state):
+def live_poses(animators, t, kb, scrubbing, state, patient=False):
     """
     The hands to draw on screen at t: HandAnimator.pose - quick while the song is scrubbed, or after a jump until
     the exact pose is worked out (_exact_due; the work ahead does it, a little each frame, the song waiting:
-    hands_waiting), then blended into the exact one over QUICK_BLEND_T. `state`: a dict the view keeps for it.
-    (A video's frames are exact: render them with HandAnimator.pose.)
+    hands_waiting; `patient`: paused - no hurry), then blended into the exact one over QUICK_BLEND_T. `state`: a
+    dict the view keeps for it. (A video's frames are exact: render them with HandAnimator.pose.)
     """
     anims = list(animators)
-    if not _exact_due(anims, t, kb, scrubbing, state):
+    if not _exact_due(anims, t, kb, scrubbing, state, patient):
         return [a.pose(t, kb, quick=True) for a in anims]
     w = (time.perf_counter() - state.get("blend_from", 0.0)) / QUICK_BLEND_T
     exact = [a.pose(t, kb) for a in anims]
@@ -541,6 +544,43 @@ def settle_heap():
     gc.unfreeze()
     gc.collect()
     gc.freeze()
+
+
+RETIRE_PIECE = 400          # items let go of at a time (retire_hands)
+
+
+def retire_hands(pending, budget=math.inf):
+    """
+    Let go of what hands replaced by new ones held (the fingering editor builds them again after each edit), a
+    little at a time: `pending` - the animators, their song, anything else only they used (it's emptied in place)
+    - has its objects' attributes cleared and any big list, dict or set among them emptied RETIRE_PIECE items at a
+    time, for about `budget` seconds (freed in one go, a long performance's took 5-20 ms). That breaks the cycles
+    through the hands (their partners, the work ahead's jobs), so it's all freed without settle_heap's full garbage
+    collection (40-90 ms). True once it's all gone - and then what's alive is kept out of the collector's full
+    passes (gc.freeze), as settle_heap does.
+    """
+    end = time.perf_counter() + budget
+    while pending:
+        top = pending[-1]
+        if isinstance(top, list) and top:
+            del top[-RETIRE_PIECE:]
+        elif isinstance(top, dict) and top:
+            for _ in range(min(RETIRE_PIECE, len(top))):
+                top.popitem()
+        elif isinstance(top, set) and top:
+            for _ in range(min(RETIRE_PIECE, len(top))):
+                top.pop()
+        elif not isinstance(top, (list, dict, set)) and getattr(top, "__dict__", None):
+            _, v = top.__dict__.popitem()
+            if isinstance(v, (list, dict, set)) and len(v) > RETIRE_PIECE:
+                pending.append(v)
+        else:
+            pending.pop()
+        if pending and time.perf_counter() >= end:     # (at least a part each call: no spare time, still on)
+            return False
+    import gc
+    gc.freeze()
+    return True
 
 
 def pair_hands(animators):
@@ -917,6 +957,24 @@ def _solve3(A, b):
     return out
 
 
+def same_pitch(p):
+    """The right hand's pitches as they are (the left hand's are mirrored: fingering.mirror_pitch)."""
+    return p
+
+
+def _remap_ids(v, remap):
+    """A table keyed by (or holding) notes' ids - id(note) - with those ids as `remap` says ({old: new})."""
+    is_id = lambda x: type(x) is int and x in remap
+    if isinstance(v, dict):
+        if any(is_id(k) for k in v) or any(is_id(x) for x in v.values()):
+            return {remap.get(k, k) if type(k) is int else k: remap.get(x, x) if type(x) is int else x
+                    for k, x in v.items()}
+    elif isinstance(v, (set, frozenset)):
+        if any(is_id(x) for x in v):
+            return type(v)(remap.get(x, x) if type(x) is int else x for x in v)
+    return v
+
+
 class HandAnimator:
     """
     The pose is solved fresh for every frame from what the hand has to do
@@ -938,6 +996,25 @@ class HandAnimator:
         before the bones are solved, so no finger ever bends out of the hand.
     """
 
+    def __getstate__(self):
+        """
+        Pickled (the fingering editor builds its hands in a worker process: miditool/handsjob.py) with the
+        song's notes' ids as they were: many tables here are keyed by id(note), and unpickled the notes are
+        new objects - __setstate__ keys those tables by the new ids.
+        """
+        state = dict(self.__dict__)
+        state["_pickled_ids"] = [id(n) for n in self.song.notes]
+        return state
+
+    def __setstate__(self, state):
+        old = state.pop("_pickled_ids", None)
+        self.__dict__.update(state)
+        if old is not None:
+            remap = {o: id(n) for o, n in zip(old, self.song.notes) if o != id(n)}
+            if remap:
+                for k, v in list(self.__dict__.items()):
+                    self.__dict__[k] = _remap_ids(v, remap)
+
     def __init__(self, song, hand=RIGHT, fingering=None, pianist=None, repair=True):
         import pianist as pianists
         self.pianist = pianist or pianists.active()
@@ -950,7 +1027,7 @@ class HandAnimator:
         # The left hand is a right hand on the mirrored keyboard: everything
         # is solved in mirrored coordinates and flipped back when drawn.
         self.mirror = hand != RIGHT
-        self.vp = mirror_pitch if self.mirror else (lambda p: p)
+        self.vp = mirror_pitch if self.mirror else same_pitch     # (functions of their own: an animator pickles)
         self._bias = 0.0
         notes = [n for n in song.notes if n.hand == hand]
         # Glissandos are slid, not fingered: their notes stay out of the
@@ -1947,9 +2024,7 @@ class HandAnimator:
         comp, low = self._run_w(t), self._low(t)
         tw, tr = self._trem_w(t)
         if self._group_of is None:
-            self._group_of = {id(m): gi for gi, (_, ns) in enumerate(self.groups) for m in ns}
-            self._end_of_f = {id(m): self.finger_ends[f][i] for f, ns in self.by_finger.items()
-                              for i, m in enumerate(ns)}
+            self.song_tables()
         go = self._group_of
         down = [m for m in (self._held_note(g, t) for g in range(1, 6)) if m is not None]
         held = {go.get(id(m)) for m in down}
@@ -3767,6 +3842,19 @@ class HandAnimator:
             fx, fy = W(self._finger_pose(t, kb))
             return fx, fy, d0[0] * w, d0[1] * w
         return None
+
+    def song_tables(self):
+        """
+        The tables over the whole song the hand looks things up in (which chord each note is in, when its finger
+        lets go, the strikes in order) - made the first time they're needed, or ahead of time: the fingering
+        editor's hands are built in a worker process, which makes them before sending the hands (15 ms for a
+        long performance's in the frame that first drew them).
+        """
+        if self._group_of is None:
+            self._group_of = {id(m): gi for gi, (_, ns) in enumerate(self.groups) for m in ns}
+            self._end_of_f = {id(m): self.finger_ends[f][i] for f, ns in self.by_finger.items()
+                              for i, m in enumerate(ns)}
+        self._strikes()
 
     def _strikes(self):
         """[(struck, let go)] of the hand's fingered notes, by when struck."""

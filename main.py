@@ -1,15 +1,15 @@
 """
-main.py - Hand-thesia: falling-notes player and fingering editor, built on Pygame.
+main.py - Hand-thesia: falling-notes player and MIDI editor (with fingering), built on Pygame.
 
     python main.py                  # main menu
     python main.py song.mid         # play a file straight away (falling notes)
-    python main.py song.mid --edit  # open a file in the fingering editor
+    python main.py song.mid --edit  # open a file in the MIDI Editor
     python main.py song.mid --no-sound --speed 0.75
     python main.py song.mid --screenshot frame.png --at 12.5   # save one frame and exit
 
 Main menu
     Play a MIDI file    browse for a file and watch it in falling-notes mode
-    Fingering editor    browse for a file, fine-tune its fingering, export it
+    MIDI Editor         browse for a file, edit its notes, fingering and more, export it
     Pianists & hands    create pianists (hand anatomy, colour, technique) and
                         choose the active one, used for the hands everywhere
 
@@ -30,7 +30,9 @@ the MIDI synth, or a recording synced to the notes - its speed chosen
 first and fixed. With a recording, its waveform runs under the top bar:
 drag it (Shift: finer) or press , / . (Shift: x10) to line it up.
 
-The editor's controls are listed in editor.py (and shown in the editor itself).
+The MIDI Editor (a piano-roll MIDI editor: notes, velocities, pedals,
+tempo, fingering) is the miditool package; its controls are listed in
+miditool/editor.py and in the editor itself (F1).
 
 Layout of the player, top to bottom: progress bar, falling-notes area,
 keyboard, and the hand area. The hand skeletons (hands.py, both hands) are
@@ -1122,8 +1124,8 @@ class MainMenu:
         self.buttons = [
             Button("Play a MIDI file", "play", font="button", key_hint="P",
                    sub="Browse for a file and watch it in falling-notes mode"),
-            Button("Fingering editor", "edit", font="button", key_hint="E",
-                   sub="Open a MIDI file, fine-tune its fingering and export it"),
+            Button("MIDI Editor", "edit", font="button", key_hint="E",
+                   sub="General MIDI Editor including fingering editing, MIDI imposing, and more"),
             Button("Recent", "recent", font="button", key_hint="R", sub=""),
             Button("Pianists & hands", "pianists", font="button", key_hint="H",
                    sub="Create pianists: hand anatomy, colour and technique; choose the active one"),
@@ -1189,7 +1191,7 @@ class MainMenu:
         if event.type == pygame.VIDEORESIZE:
             self.layout(event.size if hasattr(event, "size") else self.app.screen.get_size())
         elif event.type == pygame.DROPFILE:
-            self.app.choose_playback(event.file)
+            self.app.open_file(event.file)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 return False
@@ -1232,10 +1234,14 @@ class MainMenu:
         if action == "pianists":
             self.app.studio()
             return True
-        path = pick_file("Open MIDI file" if action == "play" else "Open MIDI file to edit",
-                         initialdir=self.app.last_dir)
+        if action == "edit":
+            from miditool.filedialogs import OPEN_TYPES       # (MIDI files and the editor's projects)
+            path = pick_file("Open a MIDI file or project to edit", initialdir=self.app.last_dir,
+                             filetypes=OPEN_TYPES)
+        else:
+            path = pick_file("Open MIDI file", initialdir=self.app.last_dir)
         if path:
-            (self.app.choose_playback if action == "play" else self.app.edit)(path)
+            (self.app.open_file if action == "play" else self.app.edit)(path)     # (a project: edited all the same)
         return True
 
     def update(self, dt):
@@ -1387,6 +1393,14 @@ class App:
                 return None, None
         return song, hands
 
+    def open_file(self, path):
+        """A file dropped on the window (or given to open): the MIDI Editor's project in the editor - it can't be
+        played - anything else played (choose_playback)."""
+        if is_project_file(path):
+            self.edit(path)
+        else:
+            self.choose_playback(path)
+
     def choose_playback(self, path_or_song, hands=None):
         """A MIDI file chosen to play: first how it should sound (audio_sync.PlaybackSetup)."""
         song, hands = self._load(path_or_song) if hands is None else (path_or_song, hands)
@@ -1403,14 +1417,17 @@ class App:
                 recent.add_play(song.path, soundfont=getattr(self.midi, "path", None),
                                 audio=audio.path if audio else None, speed=speed)
 
-    def edit(self, path_or_song):
-        from editor import FingeringEditor
-        # the editor shows the file's fingering as it is, even where it can't be played
-        song, hands = self._load(path_or_song, repair=False)
-        if song:
-            self._switch(FingeringEditor(self, song, hands))
-            if song.path:
-                recent.add_edit(song.path)
+    def edit(self, path_or_song=None):
+        """The fingering editor (miditool.app.EditorMode) on a MIDI file or project, a loaded song, or nothing."""
+        from miditool.app import EditorMode
+        if isinstance(path_or_song, str) and not os.path.isfile(path_or_song):
+            if isinstance(self.mode, MainMenu):
+                self.mode.message = f"Could not open {os.path.basename(path_or_song)}: no such file"
+            return
+        self._switch(EditorMode(self, path_or_song))
+        path = getattr(path_or_song, "path", None)
+        if path and os.path.isfile(path):
+            recent.add_edit(path)
 
     def open_recent(self, entry):
         """
@@ -1422,8 +1439,8 @@ class App:
         gone = recent.missing(entry)
         if gone:
             recent.remove(entry)
-            kinds = {entry.get("midi"): "MIDI file", entry.get("audio"): "audio file",
-                     entry.get("soundfont"): "soundfont"}
+            kinds = {entry.get("midi"): "project" if is_project_file(entry.get("midi")) else "MIDI file",
+                     entry.get("audio"): "audio file", entry.get("soundfont"): "soundfont"}
             what = " and ".join(f"the {kinds.get(p, 'file')} {os.path.basename(p or '?')}" for p in gone)
             self.menu()
             self.mode.show_error("File not found",
@@ -1459,8 +1476,8 @@ class App:
         if result == TO_MENU:
             self.menu()
             return True
-        if isinstance(result, tuple) and result[0] == "open":      # another MIDI file to play
-            self.choose_playback(result[1])
+        if isinstance(result, tuple) and result[0] == "open":      # another file: to play, or a project to edit
+            self.open_file(result[1])
             return True
         return result
 
@@ -1590,6 +1607,9 @@ class App:
     def close(self):
         self.mode.leave()
         self.midi.close()
+        jobs = getattr(self, "editor_jobs", None)          # (the fingering editor's worker processes)
+        if jobs is not None:
+            jobs.shutdown()
 
 
 # --------------------------------------------------------------------------- #
@@ -1643,10 +1663,10 @@ def _set_window_icon():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hand-thesia: falling notes and fingering editor")
+    parser = argparse.ArgumentParser(description="Hand-thesia: falling notes and a MIDI editor")
     parser.add_argument("--version", action="version", version=f"Hand-thesia {VERSION}")
     parser.add_argument("midi", nargs="?", help="MIDI file to open straight away")
-    parser.add_argument("--edit", action="store_true", help="open the file in the fingering editor")
+    parser.add_argument("--edit", action="store_true", help="open the file in the MIDI Editor")
     parser.add_argument("--no-sound", action="store_true", help="don't play through the MIDI synth")
     parser.add_argument("--speed", type=float, default=1.0, help="playback speed (1.0 = normal)")
     parser.add_argument("--screenshot", metavar="PNG", help="render one frame to this file and exit")
@@ -1673,12 +1693,14 @@ def main():
     if audio is not None:
         app.play(args.midi, audio=audio, speed=min(SPEED_MAX, max(SPEED_MIN, args.audio_speed)))
     elif args.midi:
-        (app.edit if args.edit else app.play)(args.midi)
+        (app.edit if args.edit or is_project_file(args.midi) else app.play)(args.midi)
 
     if args.screenshot:
         if hasattr(app.mode, "seek"):
             app.mode.seek(args.at)
             app.mode.paused = True
+        if hasattr(app.mode, "settle"):
+            app.mode.settle()                   # (the editor: its fingering and hands worked out)
         if hasattr(app.mode, "idle"):
             app.mode.idle(2.0)                  # (the hands' exact pose worked out first, not the quick one)
         app.mode.render()
@@ -1691,6 +1713,11 @@ def main():
 
     app.run()
     pygame.quit()
+
+
+def is_project_file(path):
+    """A MIDI Editor project (.miditool: miditool.project) - opened in the editor, never played."""
+    return isinstance(path, str) and path.lower().endswith(".miditool")
 
 
 def _no_console():
