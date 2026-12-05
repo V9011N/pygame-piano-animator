@@ -417,12 +417,11 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         self.say(f"All {len(self.selection)} notes selected")
 
     def nudge(self, dt=0, dp=0):
-        ids = [i for i in self.selection if i in self.doc.notes]
-        if not ids:
+        notes = [n for n in map(self.doc.notes.get, self.selection) if n is not None]
+        if not notes:
             return
-        notes = [self.doc.notes[i] for i in ids]
         ix = self.doc.index()
-        sel = np.isin(ix.ids, np.fromiter(ids, np.int64, len(ids)))       # (the limits from the index: all at once)
+        sel = np.isin(ix.ids, np.fromiter(self.selection, np.int64, len(self.selection)))  # (the limits: all at once)
         dt = max(dt, -int(ix.start[sel].min()))
         dp = max(min(dp, 127 - int(ix.pitch[sel].max())), -int(ix.pitch[sel].min()))
         if dt == 0 and dp == 0:

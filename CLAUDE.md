@@ -87,7 +87,9 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
   not a `MidiSong`: every edit inside `doc.begin(label)` / `doc.commit()` and through `note_with` / `put_note`, so a
   note's fingering (written as its marker right before its note-on) survives every export - `Document.export`
   refuses a file that doesn't read back the same. Never change a note's fingering automatically: the planner's
-  suggestions stay in `Editor.sugg` until applied.
+  suggestions stay in `Editor.sugg` until applied. A `miditool.document.Note` is a tuple of its fields
+  (`NOTE_FIELDS`; a frozen dataclass until v26.1.22.SNAPSHOT-05): equal and hashed by value, never changed in place -
+  but `isinstance(n, tuple)` is true of it, and numpy makes a list of them into a table (take their fields).
 - The editor's hands (`miditool/hands_panel.py`) are rebuilt from the document whenever its notes, timing,
   fingering, suggestions or the active pianist change (`HandsPanel._key`), in a worker process (`handsjob.build`:
   a thread of the app's own would slow every frame while it ran); the suggestions come from `fingerjob.suggest` in

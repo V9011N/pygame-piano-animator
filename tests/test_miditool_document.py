@@ -167,6 +167,27 @@ def test_a_drag_patches_the_index_and_keeps_what_it_didnt_touch(monkeypatch):
     assert doc.pedal_series()[(0, 64)][1][0] == first.payload[2]
 
 
+def test_a_note_is_a_light_immutable_value():
+    """The editor's Note is a tuple of its fields (lighter than the frozen dataclass it was): equal to and hashed as
+    any note with the same fields, never changed in place, its defaults and keywords as before, pickled whole - and
+    changed copies come from note_with, which refuses a field there isn't."""
+    import pickle
+    a = Note(7, 1, 0, 60, 480, 960, 90, hand="R", finger=3)
+    b = Note(7, 1, 0, 60, 480, 960, 90, 0, 0x90, "R", 3, False, NEW, NEW)
+    assert a == b and hash(a) == hash(b) and len({a, b}) == 1 and a != note_with(a, velocity=91)
+    assert (a.off_velocity, a.off_status, a.gliss, a.on_pos, a.off_pos) == (0, 0x90, False, NEW, NEW)
+    assert a.length == 480 and a.has_fingering and a.marker == marker_bytes("R", 3)
+    with pytest.raises(AttributeError):
+        a.start = 0
+    assert pickle.loads(pickle.dumps(a)) == a and type(pickle.loads(pickle.dumps(a))) is Note
+    assert repr(a).startswith("Note(id=7, track=1")
+    with pytest.raises(ValueError):
+        note_with(a, beat=2)
+    moved = note_with(a, start=500, end=980)
+    assert (moved.start, moved.end, moved.on_pos, moved.off_pos, moved.finger) == (500, 980, NEW, NEW, 3)
+    assert note_with(Note(1, 0, 0, 60, 0, 10, 80, off_pos=NO_OFF), track=2).off_pos == NO_OFF
+
+
 def _random_notes(rnd, k, first_id=1):
     out = []
     for i in range(k):

@@ -1135,9 +1135,42 @@ mouse event (`Editor._drag_resize`: 17 s in 153 slow frames).
   | pedal drawn | 13.6 | 13.5 | 40 | 0 |
   | tempo dragged | 15.5 | 13.5 | 15 | 0 |
 
-  (slow frames 379 -> 47, over 100 ms 210 -> 2, over 200 ms 26 -> 0; the worst 273 -> 105 ms). What's left is
+  (slow frames 379 -> 47, over 100 ms 210 -> 2, over 200 ms 26 -> 0; the worst 273 -> 105 ms). What was left is
   every one of the largest files' notes changed at once: Up with all 25,000 selected 70-95 ms, a step of a resize
-  of them all 80-105 ms - making 25,000 notes (immutable: a new one for each change) is most of it.
+  of them all 80-105 ms - making 25,000 notes (immutable: a new one for each change) is most of it. SNAPSHOT-05,
+  below.
+
+### A lighter note (v26.1.22.SNAPSHOT-05)
+- `miditool.document.Note` is a tuple of its fields: a `namedtuple` (`_NoteFields`, `NOTE_FIELDS` with the same
+  defaults) subclassed for `length`, `has_fingering` and `marker`. Read as fast as the frozen dataclass's slots, it's
+  made in one C call: 25,000 notes moved (`notes_moved`, their fields unpacked and put together again) 19 -> 12 ms,
+  resized (`notes_retimed`) or changed (`notes_with`) 25-31 -> 13-14 ms, made one by one by `note_with` (now
+  `_replace`) 90-140 -> 60 ms, and by `Note(...)` 53 -> 14 ms. Equality and hashing are by value as before (now
+  a tuple's); it's never changed in place (no `__dict__`, `__slots__ = ()`); it pickles whole.
+- What the tuple changes: `isinstance(n, tuple)` is true of a note (no check in the editor took a note for another
+  tuple), `len(n)` is 14, and numpy makes a list of notes into a table - take their fields (`INDEX_FIELDS`'
+  getters are `itemgetter`s by place in `NOTE_FIELDS`).
+- A step that's only moves pairs its notes for undo without comparing them (every one changed: `Document._commit`),
+  and `nudge` makes one pass over the selection.
+- Select all and Up on the 25,076-note performance: 45-55 -> 26-31 ms (the frame after 6-13 ms) - under the slow
+  frames' 50 ms with the drawing.
+- Measured as SNAPSHOT-04 (the 20 largest MAESTRO files, `editor_check --quick`, 3 workers):
+
+  | situation | slow frames SNAPSHOT-03 | SNAPSHOT-04 | now | typical frame now (ms) |
+  |---|---:|---:|---:|---:|
+  | opening | 27 | 0 | 0 | 5.8 |
+  | select all, Up, undo | 31 | 16 | 7 | 13.2 |
+  | select all, a note dragged | 197 | 31 | 6 | 13.4 |
+  | a note drawn | 4 | 0 | 0 | 12.9 |
+  | sequential fingering | 43 | 0 | 1 | 19.6 |
+  | drag a note | 12 | 0 | 0 | 13.4 |
+  | velocity line | 10 | 0 | 0 | 13.2 |
+  | pedal drawn | 40 | 0 | 0 | 12.9 |
+  | tempo dragged | 15 | 0 | 0 | 12.8 |
+
+  (379 -> 47 -> 14.) Left: Up, undo or a resize step with every note of the largest files selected, 51-77 ms with
+  the check's own timing (~20-30% of it) - and one frame of 148 ms (the pedal lane drawn, nothing changed in it:
+  not there again in three runs of that file; a busy machine's pause).
 
 ## Pianists (pianist.py, hand_editor.py) - added 2026-09-26
 - `Pianist` fields: name, color, anatomy (19 bone ids: mc1-5, pp1-5, mp2-5, dp1-5; in model units, about 1.088 cm each) and behavior.

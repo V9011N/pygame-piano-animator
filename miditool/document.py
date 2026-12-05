@@ -31,8 +31,8 @@ import gc
 import itertools
 import operator
 import os
-from collections import Counter
-from dataclasses import dataclass, field, fields, replace
+from collections import Counter, namedtuple
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -81,22 +81,31 @@ def marker_bytes(hand, finger, gliss=False):
 # --------------------------------------------------------------------------- #
 # Notes and events
 # --------------------------------------------------------------------------- #
-@dataclass(frozen=True, slots=True)
-class Note:
-    id: int
-    track: int
-    channel: int
-    pitch: int
-    start: int                   # tick
-    end: int                     # tick (>= start)
-    velocity: int                # 1..127
-    off_velocity: int = 0        # the note-off's velocity (written when off_status is 0x80)
-    off_status: int = 0x90       # 0x80 note-off, or 0x90 (note-on at velocity 0)
-    hand: str | None = None      # fingering: "R" / "L" / None
-    finger: int | None = None    # fingering: 1..5 / None
-    gliss: bool = False          # fingering: slid in a glissando
-    on_pos: int = NEW            # index of its note-on in the source track (NEW: placed by the editor)
-    off_pos: int = NEW           # index of its note-off (NEW, or NO_OFF when the file had none)
+NOTE_FIELDS = ("id", "track", "channel", "pitch", "start", "end", "velocity", "off_velocity", "off_status", "hand",
+               "finger", "gliss", "on_pos", "off_pos")
+_NoteFields = namedtuple("_NoteFields", NOTE_FIELDS, defaults=(0, 0x90, None, None, False, NEW, NEW))
+
+
+class Note(_NoteFields):
+    """
+    A note - immutable, a tuple of its fields (a frozen dataclass until v26.1.22.SNAPSHOT-05: made three times as
+    slowly, and a selection moved or changed makes a new note for each of its notes):
+
+        id, track, channel, pitch
+        start, end          ticks (end >= start)
+        velocity            1..127
+        off_velocity        the note-off's velocity (written when off_status is 0x80)       (default 0)
+        off_status          0x80 note-off, or 0x90 (note-on at velocity 0)                  (0x90)
+        hand                fingering: "R" / "L" / None                                     (None)
+        finger              fingering: 1..5 / None                                          (None)
+        gliss               fingering: slid in a glissando                                  (False)
+        on_pos              its note-on's index in the source track (NEW: placed by the editor)
+        off_pos             its note-off's index (NEW, or NO_OFF when the file had none)
+
+    Equal to (and hashed as) another note with the same fields; changed copies come from note_with / notes_with /
+    notes_moved / notes_retimed.
+    """
+    __slots__ = ()
 
     @property
     def length(self):
@@ -121,7 +130,7 @@ def note_with(n, **kw):
         kw.setdefault("on_pos", NEW)
         if n.off_pos != NO_OFF:
             kw.setdefault("off_pos", NEW)
-    return replace(n, **kw)
+    return n._replace(**kw)
 
 
 BULK_FREEZE = 5000           # objects made by one change, at least: kept out of the garbage collector's passes after
@@ -147,29 +156,11 @@ def _bulk():
             gc.enable()
 
 
-# Many notes at once (a selection moved or changed): made directly through the slots' own setters, as the frozen
-# dataclass's __init__ sets them - note_with (dataclasses.replace) took 4-6 us a note: a performance's 25,000
-# moved, 100-150 ms.
-_FIELDS = tuple(f.name for f in fields(Note))
-assert _FIELDS == ("id", "track", "channel", "pitch", "start", "end", "velocity", "off_velocity", "off_status",
-                   "hand", "finger", "gliss", "on_pos", "off_pos"), "Note's fields changed: update _make_notes"
-_SETTERS = tuple(Note.__dict__[f].__set__ for f in _FIELDS)
-_ALL_FIELDS = operator.attrgetter(*_FIELDS)
-_FIELD_AT = {f: i for i, f in enumerate(_FIELDS)}
-
-
-def _make_notes(rows):
-    """Notes from rows of their fields' values (in _FIELDS' order)."""
-    new = object.__new__
-    s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13 = _SETTERS
-    out = []
-    add = out.append
-    for v in rows:
-        m = new(Note)
-        s0(m, v[0]); s1(m, v[1]); s2(m, v[2]); s3(m, v[3]); s4(m, v[4]); s5(m, v[5]); s6(m, v[6])
-        s7(m, v[7]); s8(m, v[8]); s9(m, v[9]); s10(m, v[10]); s11(m, v[11]); s12(m, v[12]); s13(m, v[13])
-        add(m)
-    return out
+# Many notes at once (a selection moved or changed): each made as the tuple it is, its fields unpacked and put
+# together again (notes_moved, notes_retimed: their order is NOTE_FIELDS') - note_with as a frozen dataclass took
+# 4-6 us a note (a performance's 25,000 moved, 100-150 ms), made through its slots 0.75, as a tuple ~0.3.
+_FIELD_AT = {f: i for i, f in enumerate(NOTE_FIELDS)}
+_new_note = tuple.__new__
 
 
 def notes_with(notes, **cols):
@@ -190,50 +181,35 @@ def notes_with(notes, **cols):
         other = [a != n.track and n.off_pos != NO_OFF for n, a in zip(notes, tr)] if tr is not None else [False] * k
         col["off_pos"] = [NEW if a or b else n.off_pos for n, a, b in zip(notes, moved, other)]
     with _bulk():
-        rows = [list(r) for r in map(_ALL_FIELDS, notes)]
+        rows = [list(n) for n in notes]
         for f, vs in col.items():
             i = _FIELD_AT[f]
             for r, v in zip(rows, vs):
                 r[i] = v
-        return _make_notes(rows)
+        return [_new_note(Note, r) for r in rows]
 
 
 def notes_retimed(notes, starts=None, ends=None):
     """[note_with(n, start=s, end=e)] for each note and its new start and end (lists; None: as they are), made directly:
     a selection resized."""
-    new = object.__new__
-    s_id, s_track, s_chan, s_pitch, s_start, s_end, s_vel, s_offv, s_offs, s_hand, s_fing, s_gl, s_on, s_off = _SETTERS
+    new = _new_note
     starts = starts if starts is not None else [n.start for n in notes]
     ends = ends if ends is not None else [n.end for n in notes]
-    out = []
-    add = out.append
     with _bulk():
-        for n, s, e in zip(notes, starts, ends):
-            m = new(Note)
-            s_id(m, n.id); s_track(m, n.track); s_chan(m, n.channel); s_pitch(m, n.pitch)
-            s_start(m, s); s_end(m, e); s_vel(m, n.velocity); s_offv(m, n.off_velocity)
-            s_offs(m, n.off_status); s_hand(m, n.hand); s_fing(m, n.finger); s_gl(m, n.gliss)
-            s_on(m, n.on_pos if s == n.start else NEW); s_off(m, n.off_pos if e == n.end else NEW)
-            add(m)
-    return out
+        return [new(Note, (i, tr, ch, p, s2, e2, v, ov, os_, h, f, g, on if s2 == s else NEW, off if e2 == e else NEW))
+                for (i, tr, ch, p, s, e, v, ov, os_, h, f, g, on, off), s2, e2 in zip(notes, starts, ends)]
 
 
 def notes_moved(notes, dt=0, dp=0):
-    """[note_with(n, start=n.start + dt, end=n.end + dt, pitch=n.pitch + dp) for n in notes], made directly (well
-    under a microsecond a note): a selection moved (Document.move_notes)."""
-    new = object.__new__
-    s_id, s_track, s_chan, s_pitch, s_start, s_end, s_vel, s_offv, s_offs, s_hand, s_fing, s_gl, s_on, s_off = _SETTERS
-    out = []
-    add = out.append
+    """[note_with(n, start=n.start + dt, end=n.end + dt, pitch=n.pitch + dp) for n in notes], made directly (~0.3 us a
+    note): a selection moved (Document.move_notes)."""
+    new = _new_note
     with _bulk():
-        for n in notes:
-            m = new(Note)
-            s_id(m, n.id); s_track(m, n.track); s_chan(m, n.channel); s_pitch(m, n.pitch + dp)
-            s_start(m, n.start + dt); s_end(m, n.end + dt); s_vel(m, n.velocity); s_offv(m, n.off_velocity)
-            s_offs(m, n.off_status); s_hand(m, n.hand); s_fing(m, n.finger); s_gl(m, n.gliss)
-            s_on(m, NEW if dt else n.on_pos); s_off(m, NEW if dt else n.off_pos)
-            add(m)
-    return out
+        if dt:
+            return [new(Note, (i, tr, ch, p + dp, s + dt, e + dt, v, ov, os_, h, f, g, NEW, NEW))
+                    for i, tr, ch, p, s, e, v, ov, os_, h, f, g, _, _ in notes]
+        return [new(Note, (i, tr, ch, p + dp, s, e, v, ov, os_, h, f, g, on, off))
+                for i, tr, ch, p, s, e, v, ov, os_, h, f, g, on, off in notes]
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,11 +317,12 @@ HAND_CODE = {None: 0, RIGHT: 1, LEFT: 2}       # a note's hand in the index (Not
 HAND_OF_CODE = (None, RIGHT, LEFT)
 # (array, a note's value, dtype): the fingering ones too, for what's sent to the planner and the hands (fingering_ui,
 # hands_panel) - made from the arrays, not note by note after every edit
-INDEX_FIELDS = (("start", operator.attrgetter("start"), np.int64), ("end", operator.attrgetter("end"), np.int64),
-                ("pitch", operator.attrgetter("pitch"), np.int16), ("channel", operator.attrgetter("channel"), np.int8),
-                ("velocity", operator.attrgetter("velocity"), np.int16), ("ids", operator.attrgetter("id"), np.int64),
-                ("track", operator.attrgetter("track"), np.int16), ("hand", lambda n: HAND_CODE.get(n.hand, 0), np.int8),
-                ("finger", lambda n: n.finger or 0, np.int8), ("gliss", operator.attrgetter("gliss"), np.bool_))
+_at = {f: operator.itemgetter(i) for i, f in enumerate(NOTE_FIELDS)}
+INDEX_FIELDS = (("start", _at["start"], np.int64), ("end", _at["end"], np.int64), ("pitch", _at["pitch"], np.int16),
+                ("channel", _at["channel"], np.int8), ("velocity", _at["velocity"], np.int16),
+                ("ids", _at["id"], np.int64), ("track", _at["track"], np.int16),
+                ("hand", lambda n: HAND_CODE.get(n.hand, 0), np.int8), ("finger", lambda n: n.finger or 0, np.int8),
+                ("gliss", _at["gliss"], np.bool_))
 
 
 def _index_order(n):
@@ -762,11 +739,18 @@ class Document:
 
     def _commit(self, tx):
         cur = self.notes
-        # (what's moved differs in its start, pitch or end: told apart without comparing every field - a
-        # performance's 25,000 moved took 20-90 ms here)
-        notes = {i: (old, new) for i, old in tx["notes"].items()
-                 if (new := cur.get(i)) is not old and (old is None or new is None or old.start != new.start
-                                                        or old.pitch != new.pitch or old.end != new.end or old != new)}
+        txn = tx["notes"]
+        moved = tx.get("moved")
+        if moved and moved[1:] != (0, 0) and len(moved[0]) == len(txn):
+            # only moves, all alike and somewhere: every one of them changed - paired without a look
+            notes = dict(zip(txn, zip(txn.values(), map(cur.get, txn))))
+        else:
+            # (what's moved differs in its start, pitch or end: told apart without comparing every field - a
+            # performance's 25,000 moved took 20-90 ms here)
+            notes = {i: (old, new) for i, old in txn.items()
+                     if (new := cur.get(i)) is not old and (old is None or new is None or old.start != new.start
+                                                            or old.pitch != new.pitch or old.end != new.end
+                                                            or old != new)}
         events = {i: (old, new) for i, old in tx["events"].items()
                   if (new := self.events.get(i)) is not old and old != new}
         tracks = {i: (old, self.tracks[i].end_tick) for i, old in tx["tracks"].items()
@@ -775,7 +759,6 @@ class Document:
         if not notes and not events and not tracks and structure is None:
             return None
         edit = Edit(tx["label"], notes, events, tracks, structure)
-        moved = tx.get("moved")
         if moved and moved[1:] != (0, 0) and len(moved[0]) == len(notes) and moved[0] == notes.keys():
             edit.moved = moved[1:]
         self.undo_stack.append(edit)
