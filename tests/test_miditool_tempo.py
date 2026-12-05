@@ -323,3 +323,34 @@ def test_baking_from_the_tempo_header(app):
     ed.menu.on_pick("bake", None)
     ed.menu = None
     assert app.dialog is not None and app.dialog.title == "Bake the tempo"
+
+
+def test_the_tempo_lane_costs_what_is_in_view(app):
+    """A performance with a tempo change on every beat (thousands of them) drew its tempo lane in time for all of
+    them for every point and keyframe drawn - 60 ms a frame at the opening view, seconds with the piece in view. Its
+    cost is for what's in view."""
+    import time
+
+    def doc_with(n):
+        doc = Document.new_empty()
+        doc.begin("tempi")
+        for k in range(1, n):
+            doc.put_event(Event(doc.new_id(), 0, k * PPQ, META, tempo_payload(60 + (k * 37) % 90)))
+        doc.put_note(Note(doc.new_id(), 1, 0, 60, 0, PPQ, 80))
+        doc.commit()
+        return doc
+
+    def cost(doc):
+        ed = app.editor
+        ed.set_document(doc)
+        ed.vx.jump(0, PPQ * 64)                         # (64 beats: as many keyframes in view)
+        best = math.inf
+        for _ in range(5):
+            t0 = time.perf_counter()
+            ed._draw_lanes(app.screen, (0, 0))
+            best = min(best, time.perf_counter() - t0)
+        return best
+    few, many = cost(doc_with(2)), cost(doc_with(4000))
+    assert many < 3 * few + 0.003
+    app.editor.vx.jump(0, app.editor.doc.end_tick())   # (and the whole piece in view: drawn, dots thinned)
+    app.render()

@@ -1493,3 +1493,113 @@ def test_the_shadow_layer_is_cleared_where_it_was_drawn():
     skins._shadow_cache.clear()
     skins._shadow_dirty.clear()
     assert after == shot([second])
+
+
+def test_hands_pickle_and_pose_as_they_did():
+    """The fingering editor builds its hands in a worker process and gets them pickled: the tables keyed by
+    id(note) are keyed again by the new notes' ids, and every pose (exact and quick) comes out the same."""
+    import pickle
+    import pygame
+    import common
+    from miditool import handsjob
+    pygame.init()
+    s = midi_loader.load_song(midi_path("demo_song.mid"))
+    an = hands.build_hands(s)
+    s2, an2 = handsjob.load(pickle.dumps((s, an), protocol=pickle.HIGHEST_PROTOCOL))
+    for h in an:
+        assert set(an2[h].fingering) == {id(n) for n in s2.notes if n.hand == h} - set(an2[h].gliss_ids)
+        assert an2[h].partner is an2[RIGHT if h == LEFT else LEFT]
+    kb = common.Keyboard(common.bottom_layout((1400, 860))[0])
+
+    def flat(v):
+        if isinstance(v, dict):
+            return [(k, flat(x)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0])) if k != "anim"]
+        if isinstance(v, (list, tuple)):
+            return [flat(x) for x in v]
+        return round(v, 6) if isinstance(v, float) else v if isinstance(v, (int, str, bool, type(None))) else None
+    for t in (0.5, 3.0, 7.25, 11.0, 15.5):
+        for h in an:
+            assert flat(an[h].pose(t, kb)) == flat(an2[h].pose(t, kb))
+            assert flat(an[h].pose(t, kb, quick=True)) == flat(an2[h].pose(t, kb, quick=True))
+    # built as the editor builds them (handsjob.build: in a worker, the whole song's crossings worked out first)
+    rows = [(n.pitch, n.start, n.end, n.velocity, n.track, n.hand, an[n.hand].finger_for(n), n.gliss)
+            for n in s.notes]
+    s3, an3 = handsjob.load(handsjob.build(rows, s.raw_controls, s.duration))
+    assert getattr(s3, "_crossings", None) is not None and set(an3) == {RIGHT, LEFT}
+
+
+def test_paused_hands_wait_for_the_exact_pose():
+    """After a jump the quick pose stands in until the exact one is worked out: playing, at most HOLD_MAX_T (then
+    it's worked out in the frame); paused (`patient`) until it's done - the editor's hands, built again after every
+    edit, would otherwise work it out in one frame (300-600 ms for a long piece) a second after each edit."""
+    import time
+    import pygame
+    import common
+    pygame.init()
+    s = midi_loader.load_song(midi_path("demo_song.mid"))
+    kb = common.Keyboard(common.bottom_layout((1400, 860))[0])
+    for patient in (True, False):
+        an = hands.build_hands(s)
+        state = {}
+        hands.live_poses(an.values(), 9.0, kb, False, state, patient=patient)
+        assert state["exact"] is False and not all(a.exact_ready(9.0, kb) for a in an.values())
+        state["since"] = time.perf_counter() - 10 * hands.HOLD_MAX_T          # (long ago)
+        hands.live_poses(an.values(), 9.0, kb, False, state, patient=patient)
+        assert state["exact"] is (not patient)
+        if patient:
+            for _ in range(2000):
+                if all(a.exact_ready(9.0, kb) for a in an.values()):
+                    break
+                hands.prepare_hands(an.values(), 9.0, kb, 0.005)
+            hands.live_poses(an.values(), 9.0, kb, False, state, patient=True)
+            assert state["exact"] is True                                      # (once worked out: exact)
+
+
+def test_editor_check_works_a_file_through_the_editor_and_reports_it(tmp_path):
+    """tools/editor_check.py: a file opened in the fingering editor offscreen and worked through some situations
+    (in its own process, as on a dataset); every situation's frames in results.jsonl and the report."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    data = tmp_path / "midi"
+    data.mkdir()
+    shutil.copy(midi_path("demo_song.mid"), data / "demo_song.mid")
+    out = tmp_path / "out"
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+    run = subprocess.run([sys.executable, os.path.join(root, "tools", "editor_check.py"), str(data), "--out", str(out),
+                          "--workers", "1", "--quick", "--size", "1280x800",
+                          "--situations", "view,whole,drag-note,tempo,sequential"],
+                         capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    r = json.loads((out / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert r["error"] is None, r.get("traceback")
+    assert set(r["situations"]) == {"opening", "view", "whole", "drag-note", "tempo", "sequential"}
+    assert r["notes"] > 100 and r["builds"] and all(s["n"] > 0 for s in r["situations"].values())
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "| drag-note |" in report and "## What the slow frames were spent on" in report
+    assert (out / "slow_frames.csv").exists()
+
+
+def test_editor_check_sees_what_grows_with_the_document():
+    import importlib.util
+    import os
+    import sys
+    tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+    sys.path.insert(0, tools)
+    try:
+        spec = importlib.util.spec_from_file_location("editor_check", os.path.join(tools, "editor_check.py"))
+        ec = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ec)
+    finally:
+        sys.path.remove(tools)
+    assert abs(ec.spearman([1, 2, 3, 4], [10, 20, 30, 40]) - 1.0) < 1e-9 and ec.spearman([1, 2, 3], [5, 5, 5]) == 0.0
+    files = [{"notes": n, "events": 10, "tempos": t,
+              "situations": {"view": {"median": 10.0}, "tempo": {"median": 5.0 + t / 100}}}
+             for n, t in zip(range(100, 2100, 100), [1] * 10 + [2000] * 10)]
+    rho, ratio = ec.growth(files, "tempo", "tempos")
+    assert rho > 0.8 and ratio > 3                       # (the tempo lane growing with the tempo changes)
+    rho, ratio = ec.growth(files, "view", "notes")
+    assert abs(rho) < 0.1 and abs(ratio - 1.0) < 1e-9

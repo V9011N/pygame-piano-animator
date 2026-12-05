@@ -100,7 +100,8 @@ class LanesMixin:
         cache = self.__dict__.setdefault("_curve_cache", {})
         key = (cc, tuple(chans))
         got = cache.get(key)
-        if got is not None and got[0] == self.doc.events_rev:
+        rev = (self.doc.serial, self.doc.pedals_rev)   # (only the pedals' own changes count)
+        if got is not None and got[0] == rev:
             return got[1]
         ser = self.doc.pedal_series()
         parts = [ser[(ch, cc)] for ch in chans if (ch, cc) in ser]
@@ -115,7 +116,7 @@ class LanesMixin:
                 i = np.searchsorted(t, ticks, "right") - 1
                 vals = np.maximum(vals, np.where(i >= 0, v[np.maximum(i, 0)], 0))
             curve = ticks, vals
-        cache[key] = (self.doc.events_rev, curve)
+        cache[key] = (rev, curve)
         return curve
 
     def _value_at(self, ticks, values, tick):
@@ -280,14 +281,20 @@ class LanesMixin:
         p = self.press
         if p is not None and p.get("kind") in ("tempo_seg", "tempo_key") and "range" in p:
             return p["range"]
-        keys = tempolib.keyframes(self.doc)
-        bpms = [k.bpm for k in keys] or [tempolib.DEFAULT_BPM]
-        if keys and keys[0].tick > 0:
-            bpms.append(tempolib.DEFAULT_BPM)
-        lo, hi = min(bpms), max(bpms)
-        mid = (lo + hi) / 2
-        half = max((hi - lo) / 2 * 1.25, 20.0)
-        return max(1.0, mid - half), mid + half
+        doc = self.doc
+
+        def make():
+            keys = tempolib.keyframes(doc)
+            bpms = [k.bpm for k in keys] or [tempolib.DEFAULT_BPM]
+            if keys and keys[0].tick > 0:
+                bpms.append(tempolib.DEFAULT_BPM)
+            lo, hi = min(bpms), max(bpms)
+            mid = (lo + hi) / 2
+            half = max((hi - lo) / 2 * 1.25, 20.0)
+            return max(1.0, mid - half), mid + half
+        # (kept until the tempo changes: drawing asks for it once per point and keyframe - a performance
+        # recorded with a tempo change on every beat has thousands)
+        return doc._cached("tempo_range", doc.timing_rev, make)
 
     def _tempo_y(self, bpm, body):
         lo, hi = self._tempo_range()
@@ -300,23 +307,33 @@ class LanesMixin:
     def _draw_tempo(self, surf, body, mouse):
         tpp = self.vx.span / max(1, body.w)
         pts = tempolib.segment_points(self.doc, max(0.0, self.vx.lo), self.vx.hi, tpp * px(3))
-        line = [(int(self.x_of(t)), int(self._tempo_y(b, body))) for t, b in pts]
+        lo, hi = self._tempo_range()
+        y0, scale = body.bottom - px(4), (body.h - px(10)) / (hi - lo)
+        x0, xs = self.roll.x - self.vx.lo * self.roll.w / self.vx.span, self.roll.w / self.vx.span   # (x_of)
+        line = [(int(x0 + t * xs), int(y0 - (b - lo) * scale)) for t, b in pts]
         if len(line) >= 2:
             pygame.draw.lines(surf, TEMPO_COLOR, False, line, max(1, px(2)))
         keys = tempolib.keyframes(self.doc)
         hot_id = self.press.get("key_event") if self.press else None
         hover = self._key_near(mouse, body) if body.collidepoint(mouse) and self.press is None else None
-        last_x = -1e9
+        last_x = last_dot = -1e9
+        hover_id = hover.event.id if hover is not None else None
+        r4, r5, ring, gap, label_gap = px(4), px(5), px(2), px(3), px(48)
+        circle = pygame.draw.circle
         for i in range(max(0, tempolib.governing(keys, self.vx.lo)), len(keys)):
             k = keys[i]
             if k.tick > self.vx.hi:
                 break
-            x, y = int(self.x_of(k.tick)), int(self._tempo_y(k.bpm, body))
-            hot = k.event.id == hot_id or (hover is not None and hover.event.id == k.event.id)
-            r = px(5) if hot else px(4)
-            pygame.draw.circle(surf, ACCENT if hot else TEMPO_COLOR, (x, y), r)
-            pygame.draw.circle(surf, th.LANE_BG, (x, y), max(1, r - px(2)))
-            if x - last_x > px(48):
+            x, y = int(x0 + k.tick * xs), int(y0 - (k.bpm - lo) * scale)
+            hot = k.event.id == hot_id or k.event.id == hover_id
+            # (crowded - a performance with a tempo change on every beat, zoomed out - a dot every few pixels:
+            # the line shows the rest, and a keyframe's own dot comes back as the view zooms in on it)
+            if hot or x - last_dot >= gap:
+                r = r5 if hot else r4
+                circle(surf, ACCENT if hot else TEMPO_COLOR, (x, y), r)
+                circle(surf, th.LANE_BG, (x, y), max(1, r - ring))
+                last_dot = x
+            if x - last_x > label_gap:
                 ramp = k.mode != tempolib.CONSTANT and i + 1 < len(keys)
                 text = f"{k.bpm:.4g}" + (f"  {tempolib.MODE_SHORT[k.mode].lower()}" if ramp else "")
                 img = self._label(text, "tiny", mix(TEMPO_COLOR, TEXT_DIM, 0.3))

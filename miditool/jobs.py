@@ -1,5 +1,5 @@
 """
-jobs.py - Long work (fingering plans, impose analysis) in worker processes.
+jobs.py - Long work (fingering plans, the hands, impose analysis) in worker processes.
 
 Python threads share one interpreter lock, so a planner running in a thread
 would cost the window its 120 fps. These jobs run in their own processes
@@ -17,7 +17,8 @@ INLINE = False              # run each job here and now instead (the tests: no p
 
 
 def _warm():
-    from . import fingerjob, impose  # noqa: F401  (imports done before the first real job)
+    from . import fingerjob, handsjob, impose  # noqa: F401  (imports done before the first real job)
+    import hands  # noqa: F401
     return True
 
 

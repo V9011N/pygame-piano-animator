@@ -25,6 +25,7 @@ remove / commit) and are undoable.
 """
 from __future__ import annotations
 
+import bisect
 import itertools
 import os
 from collections import Counter
@@ -215,21 +216,75 @@ class ExportError(Exception):
 
 
 # --------------------------------------------------------------------------- #
-# Fast note lookups (rebuilt after edits)
+# Fast note lookups (patched or rebuilt after edits)
 # --------------------------------------------------------------------------- #
+INDEX_PATCH_MAX = 4096       # notes changed since the index was made: patched in (NoteIndex.patched) up to this many
+INDEX_INSERT_MAX = 32        # ...one by one up to this many (else the kept and the changed ones sorted together)
+INDEX_FIELDS = (("start", "start", np.int64), ("end", "end", np.int64), ("pitch", "pitch", np.int16),
+                ("channel", "channel", np.int8), ("velocity", "velocity", np.int16), ("ids", "id", np.int64))
+
+
+def _index_order(n):
+    return n.start, n.pitch, n.id
+
+
 class NoteIndex:
     def __init__(self, notes):
-        ns = sorted(notes, key=lambda n: (n.start, n.pitch, n.id))
-        self.notes = ns
+        ns = list(notes)
         k = len(ns)
-        self.start = np.fromiter((n.start for n in ns), np.int64, k)
-        self.end = np.fromiter((n.end for n in ns), np.int64, k)
-        self.pitch = np.fromiter((n.pitch for n in ns), np.int16, k)
-        self.channel = np.fromiter((n.channel for n in ns), np.int8, k)
-        self.velocity = np.fromiter((n.velocity for n in ns), np.int16, k)
-        self.ids = np.fromiter((n.id for n in ns), np.int64, k)
+        for name, field, dtype in INDEX_FIELDS:
+            setattr(self, name, np.fromiter((getattr(n, field) for n in ns), dtype, k))
+        self._sort(ns)
         self.max_len = int((self.end - self.start).max()) if k else 0
-        self.pos = {n.id: i for i, n in enumerate(ns)}
+
+    def _sort(self, ns):
+        """The arrays and .notes (ns, in the arrays' order) put in (start, pitch, id) order - by numpy: sorting the
+        notes themselves by a key took 15 ms for a performance's 25,000."""
+        order = np.lexsort((self.ids, self.pitch, self.start))
+        for name, _, _ in INDEX_FIELDS:
+            setattr(self, name, getattr(self, name)[order])
+        self.notes = [ns[i] for i in order.tolist()]
+
+    @property
+    def pos(self):
+        """{note id: its place in .notes} (made when first asked for)."""
+        got = self.__dict__.get("_pos")
+        if got is None:
+            got = self._pos = {n.id: i for i, n in enumerate(self.notes)}
+        return got
+
+    def patched(self, changed, notes):
+        """
+        This index with the notes `changed` (ids) as `notes` (the document's) holds them now - gone, changed or
+        new - in their order, in time for the changes rather than the whole piece: dragging a note changes it
+        every frame, and making the index anew for a performance's 25,000 notes took longer than the frame.
+        """
+        gone = np.isin(self.ids, np.fromiter(changed, np.int64, len(changed)))
+        new = [notes[i] for i in changed if i in notes]
+        ix = NoteIndex.__new__(NoteIndex)
+        if len(new) <= INDEX_INSERT_MAX:
+            new.sort(key=_index_order)
+            # a few: each into its place (a list's insert and delete move the rest along: for many, sorted below)
+            drop = np.flatnonzero(gone)
+            ns = list(self.notes)
+            for i in reversed(drop.tolist()):
+                del ns[i]
+            at = [bisect.bisect_left(ns, _index_order(n), key=_index_order) for n in new]
+            for i, n in reversed(list(zip(at, new))):     # (back to front: the places found stay right)
+                ns.insert(i, n)
+            ix.notes = ns
+            for name, field, dtype in INDEX_FIELDS:
+                kept = np.delete(getattr(self, name), drop)
+                setattr(ix, name, np.insert(kept, at, np.array([getattr(n, field) for n in new], dtype)) if new else kept)
+        else:
+            keep = ~gone
+            for name, field, dtype in INDEX_FIELDS:
+                setattr(ix, name, np.concatenate((getattr(self, name)[keep],
+                                                  np.fromiter((getattr(n, field) for n in new), dtype, len(new)))))
+            ix._sort([n for n, k in zip(self.notes, keep.tolist()) if k] + new)
+        # (the longest note may have gone: kept as it was, the window just looks a little further back)
+        ix.max_len = max([self.max_len] + [n.end - n.start for n in new])
+        return ix
 
     def window(self, t0, t1):
         """Indices (into .notes) of the notes overlapping ticks [t0, t1)."""
@@ -246,7 +301,10 @@ class NoteIndex:
 # The document
 # --------------------------------------------------------------------------- #
 class Document:
+    _serials = itertools.count(1)
+
     def __init__(self):
+        self.serial = next(Document._serials)   # (which document: an id() can come again once one is gone)
         self.fmt = 1
         self.division = 480
         self.header_extra = b""
@@ -264,12 +322,15 @@ class Document:
         self.version = 0                  # bumped by every change
         self.notes_rev = 0
         self.events_rev = 0
+        self.pedals_rev = 0               # (the pedals' events only: pedal_series)
         self.timing_rev = 0
         self.undo_stack: list[Edit] = []
         self.redo_stack: list[Edit] = []
         self._tx = None
         self._saved_at = None
         self._cache = {}
+        self._note_changes = None         # ids of the notes changed since the index was made (None: unknown)
+        self._timing_ids = None           # ids of the tempo, time signature and ramp events (None: not looked for)
 
     # ----- construction -----------------------------------------------------
     @classmethod
@@ -301,6 +362,7 @@ class Document:
         doc._plain(1, 0, META, bytes([smflib.META_TRACK_NAME]) + b"Right hand", 0)
         doc._plain(2, 0, META, bytes([smflib.META_TRACK_NAME]) + b"Left hand", 0)
         doc._plain(2, 0, MIDI, bytes([0xC1, 0]), 1)
+        doc._timing_ids = None
         doc.events = {e.id: e for e in doc.events.values()
                       if not (e.track == 1 and e.kind == META and e.payload[0] == smflib.META_TRACK_NAME
                               and e.payload[1:] == b"Piano")}
@@ -389,10 +451,12 @@ class Document:
 
     def _add(self, note):
         self.notes[note.id] = note
+        self._note_changes = None
 
     def _plain(self, track, tick, kind, payload, pos):
         e = Event(next(self._ids), track, tick, kind, bytes(payload), pos)
         self.events[e.id] = e
+        self._timing_ids = None
         return e
 
     def new_id(self):
@@ -474,7 +538,7 @@ class Document:
         auto = self._auto()
         self._tx["notes"].setdefault(note.id, self.notes.get(note.id))
         self.notes[note.id] = note
-        self._touched_notes()
+        self._touched_notes((note.id,))
         if auto:
             self.commit()
 
@@ -484,7 +548,7 @@ class Document:
         auto = self._auto()
         self._tx["notes"].setdefault(nid, self.notes.get(nid))
         del self.notes[nid]
-        self._touched_notes()
+        self._touched_notes((nid,))
         if auto:
             self.commit()
 
@@ -542,15 +606,36 @@ class Document:
         if auto:
             self.commit()
 
-    def _touched_notes(self):
+    def _touched_notes(self, ids):
         self.notes_rev += 1
         self.version += 1
+        self._notes_changed(ids)
+
+    def _notes_changed(self, ids):
+        """Remember which notes changed, for the index (NoteIndex.patched)."""
+        ch = self._note_changes
+        if ch is not None:
+            ch.update(ids)
+            if len(ch) > INDEX_PATCH_MAX:
+                self._note_changes = None             # (so many: the index is made anew)
 
     def _touched_events(self, a, b):
         self.events_rev += 1
         self.version += 1
         if any(e is not None and e.is_timing for e in (a, b)):
             self.timing_rev += 1
+            self._timing_moved(a, b)
+        if any(e is not None and e.is_cc and e.payload[1] in PEDAL_CCS for e in (a, b)):
+            self.pedals_rev += 1
+
+    def _timing_moved(self, old, new):
+        """Keep the timing events' ids (timing_events) up to date: `old` gone, `new` (now in the document) there."""
+        ids = self._timing_ids
+        if ids is not None:
+            if old is not None:
+                ids.discard(old.id)
+            if new is not None and new.is_timing and self.events.get(new.id) is new:
+                ids.add(new.id)
 
     def _apply(self, edit, back):
         if edit.structure is not None and not back:
@@ -561,24 +646,31 @@ class Document:
                 self.notes.pop(nid, None)
             else:
                 self.notes[nid] = v
-        timing = False
+        timing = pedals = False
         for eid, (old, new) in edit.events.items():
             v = old if back else new
-            timing = timing or any(e is not None and e.is_timing for e in (old, new))
+            was = new if back else old
+            pedals = pedals or any(e is not None and e.is_cc and e.payload[1] in PEDAL_CCS for e in (old, new))
             if v is None:
                 self.events.pop(eid, None)
             else:
                 self.events[eid] = v
+            if any(e is not None and e.is_timing for e in (old, new)):
+                timing = True
+                self._timing_moved(was, v)
         for ti, (old, new) in edit.tracks.items():
             self.tracks[ti].end_tick = old if back else new
         if edit.structure is not None and back:
             self._set_structure(edit.structure[0])           # (tracks last: they're empty again by now)
         if edit.notes:
             self.notes_rev += 1
+            self._notes_changed(edit.notes)
         if edit.events:
             self.events_rev += 1
         if timing:
             self.timing_rev += 1
+        if pedals:
+            self.pedals_rev += 1
         self.version += 1
 
     def _set_structure(self, s):
@@ -619,15 +711,36 @@ class Document:
         return got[1]
 
     def index(self) -> NoteIndex:
-        return self._cached("index", self.notes_rev, lambda: NoteIndex(self.notes.values()))
+        def make():
+            old = self._cache.get("index")
+            changed, self._note_changes = self._note_changes, set()
+            # (more than an eighth of the notes changed - moving them all, say: made anew, which is then quicker)
+            if old is not None and changed is not None and len(changed) <= max(INDEX_INSERT_MAX, len(self.notes) // 8):
+                return old[1].patched(changed, self.notes)
+            return NoteIndex(self.notes.values())
+        return self._cached("index", self.notes_rev, make)
 
     def _sorted_events(self, pred):
         evs = [e for e in self.events.values() if pred(e)]
         evs.sort(key=lambda e: (e.tick, e.track, e.pos if e.pos >= 0 else NEW_POS + e.id))
         return evs
 
+    def timing_events(self):
+        """The tempo, time signature and ramp events (unordered) - kept apart: what's worked out from them again
+        when the tempo is dragged needn't look through a performance's 70,000 pedal events every frame."""
+        def make():
+            if self._timing_ids is None:
+                self._timing_ids = {e.id for e in self.events.values() if e.is_timing}
+            return [self.events[i] for i in self._timing_ids]
+        return self._cached("timing_events", self.timing_rev, make)
+
+    def _sorted_timing(self, pred):
+        evs = [e for e in self.timing_events() if pred(e)]
+        evs.sort(key=lambda e: (e.tick, e.track, e.pos if e.pos >= 0 else NEW_POS + e.id))
+        return evs
+
     def tempo_events(self):
-        return self._cached("tempo_events", self.timing_rev, lambda: self._sorted_events(lambda e: e.is_tempo))
+        return self._cached("tempo_events", self.timing_rev, lambda: self._sorted_timing(lambda e: e.is_tempo))
 
     def tempo_map(self) -> TempoMap:
         """Ticks <-> seconds, ramps (tempo.py) played as the steps they're written as."""
@@ -636,7 +749,7 @@ class Document:
     def meter_map(self) -> MeterMap:
         def make():
             sigs = [(e.tick, e.payload[1], 2 ** e.payload[2])
-                    for e in self._sorted_events(lambda e: e.is_timesig) if e.payload[2] < 8]
+                    for e in self._sorted_timing(lambda e: e.is_timesig) if e.payload[2] < 8]
             return MeterMap(self.ppq, sigs)
         return self._cached("meter", self.timing_rev, make)
 
@@ -648,19 +761,21 @@ class Document:
                 out.setdefault((e.payload[0] & 0x0F, e.payload[1]), []).append((e.tick, e.payload[2], e.id))
             return {k: (np.array([t for t, _, _ in v], np.int64), np.array([x for _, x, _ in v], np.int16),
                         [i for _, _, i in v]) for k, v in out.items()}
-        return self._cached("pedals", self.events_rev, make)
+        return self._cached("pedals", self.pedals_rev, make)
 
     def channel_counts(self):
-        return self._cached("channels", self.notes_rev, lambda: Counter(n.channel for n in self.notes.values()))
+        def make():
+            ch = self.index().channel
+            return Counter({c: int(k) for c, k in enumerate(np.bincount(ch.astype(np.int64), minlength=16)) if k})
+        return self._cached("channels", self.notes_rev, make)
 
     def end_tick(self):
         """The last tick anything happens at."""
         def make():
             ix = self.index()
             last = int(ix.end.max()) if len(ix.end) else 0
-            for e in self.events.values():
-                last = max(last, e.tick)
-            return last
+            return max(last, self._cached("events_end", self.events_rev,
+                                          lambda: max((e.tick for e in self.events.values()), default=0)))
         return self._cached("end", self.version, make)
 
     def pitch_range(self):

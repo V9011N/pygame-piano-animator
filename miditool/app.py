@@ -251,7 +251,7 @@ class EditorMode:
     def leave(self):
         self.player.stop()
         self.out.silence()                      # (with the pedal down, notes would ring on)
-        for kind in ("fingering", "replan", "impose"):
+        for kind in ("fingering", "replan", "impose", "hands"):
             self.jobs.cancel(kind)
 
     def seek(self, t):
@@ -270,12 +270,9 @@ class EditorMode:
             self.update(0.0)
             if not ed.doc.notes or not self.panel.shown:
                 break
-            if ed.suggestions_ready() and not self.panel.building and self.panel.built_for == self.panel._key():
+            if ed.suggestions_ready() and self.panel.built_for == self.panel._key():
                 break
-            if self.panel.building:
-                self.panel.wait_built(timeout)
-            else:
-                time.sleep(0.01)
+            time.sleep(0.005)
         self.update(0.0)
 
     def to_menu(self):
@@ -794,6 +791,8 @@ class EditorMode:
         ed = self.editor
         if kind == "fingering":
             ed.on_fingering(token, result, error)
+        elif kind == "hands":
+            self.panel.on_built(token, result, error)
         elif kind == "replan":
             ed.on_replan(token, result, error)
         elif kind == "impose":
@@ -828,7 +827,7 @@ class EditorMode:
         ed = self.editor          # (every part of the window is painted below: no clearing first)
         ed.tip = None
         ed.render(s)
-        self.panel.draw(s, self.hands_time(), self.scrubbing(), self.host.fonts)
+        self.panel.draw(s, self.hands_time(), self.scrubbing(), self.host.fonts, playing=self.player.playing)
         self._draw_top(s)
         self._draw_info(s)
         ed.render_overlays(s)

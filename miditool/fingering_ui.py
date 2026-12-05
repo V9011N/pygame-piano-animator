@@ -21,6 +21,8 @@ suggestions real.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import pygame
 
 from . import fingerjob, profiles
@@ -99,13 +101,19 @@ class FingeringMixin:
 
     def _track_info(self):
         doc = self.doc
-        counts = {}
-        for n in doc.notes.values():
-            counts[n.track] = counts.get(n.track, 0) + 1
-        progs = {}
-        for e in sorted(doc.events.values(), key=lambda e: (e.tick, e.pos)):
-            if e.kind == MIDI and e.payload[0] & 0xF0 == 0xC0 and e.track not in progs:
-                progs[e.track] = e.payload[1]
+        counts = Counter(n.track for n in doc.notes.values())
+
+        def programs():
+            """Each track's first program (by time, then by its place in the track) - one pass, no sorting:
+            a performance has tens of thousands of pedal events."""
+            first = {}
+            for e in doc.events.values():
+                if e.kind == MIDI and e.payload[0] & 0xF0 == 0xC0:
+                    k = (e.tick, e.pos)
+                    if e.track not in first or k < first[e.track][0]:
+                        first[e.track] = (k, e.payload[1])
+            return {t: p for t, (_, p) in first.items()}
+        progs = doc._cached("programs", doc.events_rev, programs)
         return {ti: (doc.track_name(ti), progs.get(ti, 0), counts.get(ti, 0)) for ti in range(len(doc.tracks))}
 
     def _rows(self, use_suggestions=False, hand_of=None):

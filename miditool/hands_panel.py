@@ -4,8 +4,8 @@ hands_panel.py - Hand-thesia's keyboard and animated hands under the piano roll.
 The hands play what the roll holds: every note of the piano parts with its own
 fingering where it has one, else the planner's suggestion (fingering_ui's
 `sugg`, worked out in a worker process), at the cursor - or the playhead while
-it plays. They're built again (in a thread: HandAnimator's set-up takes a
-while for a long piece) whenever the notes, the timing, the fingering or the
+it plays. They're built again (handsjob.build, in a worker process too: a long
+piece takes seconds) whenever the notes, the timing, the fingering or the
 active pianist change; until then the last ones stay on screen.
 
 A small translucent arrow hides the panel (the roll then takes the whole
@@ -19,47 +19,22 @@ them meanwhile (hands_waiting).
 """
 from __future__ import annotations
 
-import threading
-
 import pygame
 
 import pianist as pianists
 from common import (FELT_H, Keyboard, Performance, bottom_layout, draw_felt, draw_hand_area,
                     draw_pianist_badge)
-from hands import (HOLD_BUDGET, HandAnimator, draw_hands, hands_waiting, live_poses, pair_hands,
-                   prepare_hands, settle_heap)
-from midi_loader import HIGHEST_PIANO_KEY, LEFT, LOWEST_PIANO_KEY, RIGHT, MidiSong, Note, TrackInfo
+from hands import HOLD_BUDGET, draw_hands, hands_waiting, live_poses, prepare_hands, retire_hands
+from midi_loader import LEFT, RIGHT
 
+from . import handsjob
 from .document import DRUM_CHANNEL
-from .smf import MIDI
 from .theme import TEXT_DIM, mix, px
 
 STRIP_H = 20                 # the hidden panel's strip at the bottom (its arrow)
 ARROW_W, ARROW_H = 46, 16
 ARROW_ALPHA, ARROW_HOVER_ALPHA = 105, 215
 REBUILD_DEBOUNCE = 0.25      # s after the last change before the hands are built again
-
-
-def build_song(rows, controls, duration):
-    """
-    A MidiSong of the hands' notes and {id(note): finger}: rows = [(pitch, start s, end s, velocity, track,
-    hand, finger, gliss)], controls = [(time s, controller, value)] (the pedals).
-    """
-    notes = [Note(p, s, max(e, s + 0.02), max(1, min(127, v)), tr, h, f, g)
-             for p, s, e, v, tr, h, f, g in rows if LOWEST_PIANO_KEY <= p <= HIGHEST_PIANO_KEY]
-    tracks = sorted({n.track for n in notes})
-    infos = [TrackInfo(i, f"Track {i + 1}", 0, sum(1 for n in notes if n.track == i), None) for i in tracks]
-    song = MidiSong(notes, infos, duration, [], [], controls=controls)
-    return song, {id(n): n.finger for n in song.notes if n.finger}
-
-
-def build_hands(rows, controls, duration):
-    """(song, {hand: HandAnimator}) for build_song's input, paired (hands.pair_hands)."""
-    song, fing = build_song(rows, controls, duration)
-    anims = {h: HandAnimator(song, h, fingering=fing, repair=False) for h in (RIGHT, LEFT)
-             if any(n.hand == h for n in song.notes)}
-    pair_hands(anims.values())
-    return song, anims
 
 
 class HandsPanel:
@@ -70,7 +45,7 @@ class HandsPanel:
         self.anims = {}
         self.perf = None
         self.built_for = None            # the key (_key) the hands on screen were built for
-        self._job = None                 # (thread, key, result box) while hands are built
+        self._asked = None               # the key of the last build asked for (handsjob.build in a worker)
         self._wait = 0.0
         self._pose_state = {}            # (hands.live_poses)
         self.waiting = False             # (hands.hands_waiting: playback holds for the exact pose)
@@ -123,53 +98,39 @@ class HandsPanel:
     def _key(self):
         ed = self.mode.editor
         p = pianists.active()
-        return (id(ed.doc), ed.doc.notes_rev, ed.doc.timing_rev, ed.doc.events_rev, ed.sugg_rev, p.id,
+        return (ed.doc.serial, ed.doc.notes_rev, ed.doc.timing_rev, ed.doc.events_rev, ed.sugg_rev, p.id,
                 getattr(p, "modified", None))
 
     def _inputs(self):
-        """What build_hands takes, from the document and the suggestions (on this thread)."""
+        """What handsjob.build takes, from the document and the suggestions (this side: the document is here)."""
         ed = self.mode.editor
         doc = ed.doc
-        notes = [n for n in doc.notes.values() if n.channel != DRUM_CHANNEL and (n.hand or n.id in ed.sugg)]
+        sugg = ed.sugg
+        notes = [n for n in doc.notes.values() if n.channel != DRUM_CHANNEL and (n.hand or n.id in sugg)]
         on, off = doc.note_seconds(notes)
         rows = []
         for n, s, e in zip(notes, on.tolist(), off.tolist()):
-            sg = ed.sugg.get(n.id)
-            hand = n.hand or (sg[0] if sg else None) or (LEFT if n.pitch < 60 else RIGHT)
-            finger, gliss = n.finger, n.gliss
-            if not finger and not gliss and sg:
-                finger, gliss = sg[1], sg[2]
-            rows.append((n.pitch, s, e, n.velocity, n.track, hand, finger, gliss))
+            hand, finger, gliss = n.hand, n.finger, n.gliss
+            sg = sugg.get(n.id)
+            if sg is not None:
+                hand = hand or sg[0]
+                if not finger and not gliss:
+                    finger, gliss = sg[1], sg[2]
+            rows.append((n.pitch, s, e, n.velocity, n.track, hand or (LEFT if n.pitch < 60 else RIGHT), finger, gliss))
         tm = doc.tempo_map()
         controls = []
-        for ev in doc.events.values():
-            p = ev.payload
-            if ev.kind == MIDI and p[0] & 0xF0 == 0xB0 and len(p) > 2 and p[1] in (64, 66, 67):
-                controls.append((tm.sec(ev.tick), p[1], p[2]))
+        for (ch, cc), (ticks, values, _) in doc.pedal_series().items():       # (cached: the pedals as arrays)
+            controls += zip(tm.to_seconds(ticks).tolist(), [cc] * len(values), values.tolist())
         duration = max((e for _, _, e, *_ in rows), default=0.0) + 1.0
-        return rows, controls, duration
+        return rows, controls, duration, pianists.active()
 
     def update(self, dt):
-        """Start building the hands once the suggestions are ready for what's on the roll; take them when built."""
-        if self._job is not None:
-            thread, key, box = self._job
-            if thread.is_alive():
-                return
-            self._job = None
-            if "error" in box:
-                self.mode.say(f"Couldn't build the hands: {box['error']}")
-                self.built_for = key
-            else:
-                self.song, self.anims = box["result"]
-                self.perf = Performance.from_animators(self.anims.values()) if self.anims else None
-                self.built_for = key
-                self._pose_state = {}
-                settle_heap()
+        """Ask for the hands to be built (handsjob.build) once the suggestions are ready for what's on the roll."""
         ed = self.mode.editor
         if not self.shown or not ed.suggestions_ready() and ed.doc.notes:
             return
         key = self._key()
-        if key == self.built_for or ed.press is not None:
+        if key == self.built_for or key == self._asked or ed.press is not None:
             return
         self._wait += dt
         if self._wait < REBUILD_DEBOUNCE and self.built_for is not None and self.built_for[0] == key[0]:
@@ -178,27 +139,29 @@ class HandsPanel:
         if not ed.doc.notes:
             self.song, self.anims, self.perf, self.built_for = None, {}, None, key
             return
-        box = {}
-        args = self._inputs()
+        self._asked = key
+        self.mode.jobs.request("hands", handsjob.build, self._inputs, token=key)
 
-        def work():
-            try:
-                box["result"] = build_hands(*args)
-            except Exception as exc:          # (a message on screen, not a crash)
-                box["error"] = exc
-        thread = threading.Thread(target=work, name="editor hands", daemon=True)
-        self._job = (thread, key, box)
-        thread.start()
-
-    def wait_built(self, timeout=60.0):
-        """Block until the hands being built are done (tests, screenshots)."""
-        if self._job is not None:
-            self._job[0].join(timeout)
-        self.update(0.0)
+    def on_built(self, token, result, error):
+        """The hands built (EditorMode.on_job): on screen from now on - also when the roll changed meanwhile
+        (they're asked for again then)."""
+        if token[0] != self.mode.editor.doc.serial:
+            return                                      # (another document's: one since closed)
+        if error is not None:
+            self.mode.say(f"Couldn't build the hands: {error}")
+        else:
+            old = list(self.anims.values())
+            self.song, self.anims = handsjob.load(result)
+            self.perf = Performance.from_animators(self.anims.values()) if self.anims else None
+            self._pose_state = {}
+            retire_hands(old)
+        self.built_for = token
+        if self._asked is not None and self._asked != token and not self.mode.jobs.busy("hands"):
+            self._asked = None                          # (what was asked for later can't come: ask again)
 
     @property
     def building(self):
-        return self._job is not None
+        return self._asked is not None and self._asked != self.built_for
 
     def ready(self):
         return bool(self.shown and self.anims)
@@ -210,12 +173,16 @@ class HandsPanel:
         return self.waiting
 
     def idle(self, t, budget, scrubbing):
-        """The frame's spare time: the hands work ahead (not while scrubbed: each jump would start it over)."""
+        """
+        The frame's spare time: the hands work ahead (not while scrubbed: each jump would start it over) - at least
+        HOLD_BUDGET while playback waits for them (hold), as the player's. (Paused, the quick pose stands in until
+        they're done: no hurry, the frame rate kept.)
+        """
         if self.ready() and not scrubbing:
             prepare_hands(self.anims.values(), t, self.keyboard, max(budget, HOLD_BUDGET) if self.waiting else budget)
 
     # ----- drawing ------------------------------------------------------------------
-    def draw(self, s, t, scrubbing, fonts):
+    def draw(self, s, t, scrubbing, fonts, playing=False):
         mouse = pygame.mouse.get_pos()
         if self.shown:
             draw_felt(s, self.felt_rect)
@@ -224,7 +191,10 @@ class HandsPanel:
             draw_hand_area(s, self.hand_rect)
             if self.anims:
                 s.set_clip(pygame.Rect(0, self.felt_rect.top, s.get_width(), s.get_height() - self.felt_rect.top))
-                draw_hands(s, live_poses(self.anims.values(), t, self.keyboard, scrubbing, self._pose_state))
+                # (paused, nothing moves: the quick pose until the exact one is worked out, however long - after
+                # an edit the hands are new, and worked out in one frame it took 300-600 ms for a long piece)
+                draw_hands(s, live_poses(self.anims.values(), t, self.keyboard, scrubbing, self._pose_state,
+                                         patient=not playing))
                 s.set_clip(None)
             pedals = self.song.control_state(t) if self.song is not None else None
             draw_pianist_badge(s, fonts, self.hand_rect, pianists.active(), pedals)

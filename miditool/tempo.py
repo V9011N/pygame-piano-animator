@@ -88,7 +88,7 @@ def keyframes(doc):
     """[Key] in tick order (one per tick: the last tempo event at a tick wins, as in the tempo map)."""
     def make():
         markers = {}
-        for e in doc.events.values():
+        for e in doc.timing_events():
             if e.kind == META and parse_marker(e.payload) is not None:
                 markers[(e.track, e.tick)] = e
         keys = {}
@@ -96,8 +96,16 @@ def keyframes(doc):
             m = markers.get((e.track, e.tick))
             mode = parse_marker(m.payload)[0] if m is not None else CONSTANT
             keys[e.tick] = Key(e.tick, bpm_of(e.tempo_us), mode, e, m)
-        return [keys[t] for t in sorted(keys)]
+        return Keys(keys[t] for t in sorted(keys))
     return doc._cached("tempo_keys", doc.timing_rev, make)
+
+
+class Keys(list):
+    """keyframes' list, with its ticks kept for `governing` (a recorded performance has thousands)."""
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self.ticks = [k.tick for k in self]
 
 
 def ramp_steps(k0, k1, ppq):
@@ -132,7 +140,8 @@ def expanded(doc):
 
 def governing(keys, tick):
     """Index of the keyframe in force at `tick` (the last at or before it), or -1."""
-    return bisect.bisect_right([k.tick for k in keys], tick) - 1
+    ticks = keys.ticks if isinstance(keys, Keys) else [k.tick for k in keys]
+    return bisect.bisect_right(ticks, tick) - 1
 
 
 DEFAULT_BPM = 120.0             # (MIDI's tempo until the first tempo event)
