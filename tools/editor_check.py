@@ -75,8 +75,9 @@ CULPRITS = [
     ("miditool.compare", "CompareMixin", None),
     ("miditool.hands_panel", "HandsPanel", None),
     ("miditool.playback", "Player", None),
-    ("miditool.document", "Document", ("put_note", "put_event", "remove_note", "remove_event", "commit", "undo",
-                                       "redo", "note_seconds", "_sorted_events")),
+    ("miditool.document", "Document", ("put_note", "put_notes", "move_notes", "put_event", "remove_note",
+                                       "remove_notes", "remove_event", "commit", "undo", "redo", "note_seconds",
+                                       "planner_columns", "_sorted_events")),
     ("miditool.tempo", None, ("keyframes", "segment_points", "bpm_at", "governing")),
     ("hands", "HandAnimator", ("pose", "prepare", "exact_ready")),
     ("hands", None, ("live_poses", "hands_waiting", "prepare_hands", "draw_hands", "settle_heap")),
@@ -165,7 +166,7 @@ def install_jobs(quick):
         def suggest(rows, tracks, planner=None):
             """Every note its own hand, else by register; fingers in turn up each hand (not the planner's)."""
             out, k = {}, collections.Counter()
-            for r in sorted(rows, key=lambda r: (r[2], r[1])):
+            for r in sorted(fingerjob.as_rows(rows), key=lambda r: (r[2], r[1])):
                 hand = r[6] or ("L" if r[1] < 60 else "R")
                 k[hand] += 1
                 out[r[0]] = (hand, r[7] or 1 + k[hand] % 5, bool(r[8]))

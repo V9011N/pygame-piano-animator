@@ -105,8 +105,13 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 - The editor's frames must cost what's on the screen, not the whole document - a performance has 25,000 notes and
   70,000 pedal events, a piano-midi.de file thousands of tempo changes. Every note change goes through `put_note` /
   `remove_note` / undo so the note index is patched (`NoteIndex.patched`, `_touched_notes(ids)`), not made anew;
-  derive per-frame things from cached data keyed by the narrowest revision (`pedals_rev`, `timing_rev`...), never
-  loop over all notes or events in a frame. Check a change with `tools/editor_check.py`.
+  derive per-frame things from cached data keyed by the narrowest revision (`pedals_rev`, `timing_rev`,
+  `names_rev`...), never loop over all notes or events in a frame. Change many notes at once with `notes_with` /
+  `notes_moved` / `notes_retimed` and `put_notes` / `move_notes` / `remove_notes` (one by one through `note_with`,
+  25,000 took 250 ms; a move shifts the index, `NoteIndex.shifted`; a resize sets its fields, `put_notes(...,
+  fields)`), the garbage collector held off meanwhile (`document._bulk`); what goes to the planner and the hands
+  comes as columns from the index (`planner_columns`: add a note field they need to `INDEX_FIELDS`). Check a change
+  with `tools/editor_check.py`.
 - A drawn finger never points up past its knuckle or rears its knuckle up (`TIP_BELOW_KNUCKLE`, `solve_chain`'s
   `lift_max`), and a chord is rolled when the drawn hand can't hold it (`HandAnimator._chord_fits` decides near the planner's spans,
   either side).

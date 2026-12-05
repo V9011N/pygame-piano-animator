@@ -35,7 +35,7 @@ import pygame
 
 from . import theme as th
 from .compare import CompareMixin
-from .document import Document, Note, note_with
+from .document import Document, Note, note_with, notes_moved, notes_retimed, notes_with
 from .fingering_ui import FingeringMixin
 from .lanes import LanesMixin
 from .render import RenderMixin
@@ -98,6 +98,7 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
     # ----- the document -------------------------------------------------------
     def set_document(self, doc, view=None):
         self.app.player.stop()
+        doc.warm()                                       # (what the first frames would make: made while it opens)
         self.doc = doc
         self.selection.clear()
         self.hover = None
@@ -395,8 +396,7 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
             return
         fing = sum(1 for i in ids if self.doc.notes[i].has_fingering)
         self.doc.begin(f"Delete {len(ids)} note{'s' if len(ids) != 1 else ''}")
-        for i in ids:
-            self.doc.remove_note(i)
+        self.doc.remove_notes(ids)
         self.doc.commit()
         self.selection.clear()
         self.say(f"Deleted {len(ids)} note{'s' if len(ids) != 1 else ''}"
@@ -421,14 +421,15 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         if not ids:
             return
         notes = [self.doc.notes[i] for i in ids]
-        dt = max(dt, -min(n.start for n in notes))
-        dp = max(min(dp, 127 - max(n.pitch for n in notes)), -min(n.pitch for n in notes))
+        ix = self.doc.index()
+        sel = np.isin(ix.ids, np.fromiter(ids, np.int64, len(ids)))       # (the limits from the index: all at once)
+        dt = max(dt, -int(ix.start[sel].min()))
+        dp = max(min(dp, 127 - int(ix.pitch[sel].max())), -int(ix.pitch[sel].min()))
         if dt == 0 and dp == 0:
             return
         label = "Transpose" if dp else "Move notes"
         self.doc.begin(label)
-        for n in notes:
-            self.doc.put_note(note_with(n, start=n.start + dt, end=n.end + dt, pitch=n.pitch + dp))
+        self.doc.move_notes(notes_moved(notes, dt, dp), dt, dp)     # (all at once: 25,000 notes one by one, 250 ms)
         self.doc.commit()
         if dp and len(notes) <= 12:
             for n in notes[:6]:
@@ -452,15 +453,12 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         at = self.snap(self.cursor if at is None else at)
         doc = self.doc
         doc.begin(f"Paste {len(self.clipboard)} notes")
-        new = set()
-        for off, n in self.clipboard:
-            m = note_with(n, start=at + off, end=at + off + n.length)
-            m = Note(doc.new_id(), m.track if m.track < len(doc.tracks) else doc.track_for_channel(m.channel),
-                     m.channel, m.pitch, m.start, m.end, m.velocity, m.off_velocity, m.off_status,
-                     m.hand, m.finger, m.gliss)
-            doc.put_note(m)
-            new.add(m.id)
+        made = [Note(doc.new_id(), n.track if n.track < len(doc.tracks) else doc.track_for_channel(n.channel),
+                     n.channel, n.pitch, at + off, at + off + n.length, n.velocity, n.off_velocity, n.off_status,
+                     n.hand, n.finger, n.gliss) for off, n in self.clipboard]
+        doc.put_notes(made)
         doc.commit()
+        new = {m.id for m in made}
         self.selection = new
         self.say(f"Pasted {len(new)} notes at the cursor")
 
@@ -481,19 +479,15 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         if not ids:
             return
         self.doc.begin(f"Channel {ch + 1}")
-        for i in ids:
-            n = self.doc.notes[i]
-            self.doc.put_note(note_with(n, channel=ch))
+        self.doc.put_notes(notes_with([self.doc.notes[i] for i in ids], channel=ch))
         self.doc.commit()
         self.channel = ch
         self.say(f"{len(ids)} note{'s' if len(ids) != 1 else ''} moved to channel {ch + 1}")
 
     def set_velocity(self, ids, v):
         self.doc.begin("Velocity")
-        for i in ids:
-            n = self.doc.notes.get(i)
-            if n is not None:
-                self.doc.put_note(note_with(n, velocity=max(1, min(127, int(v)))))
+        notes = [n for n in map(self.doc.notes.get, ids) if n is not None]
+        self.doc.put_notes(notes_with(notes, velocity=max(1, min(127, int(v)))))
         self.doc.commit()
 
     def undo(self, redo=False):
@@ -745,10 +739,10 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         for m in p["orig"].values():
             c = Note(doc.new_id(), m.track, m.channel, m.pitch, m.start, m.end, m.velocity, m.off_velocity,
                      m.off_status, m.hand, m.finger, m.gliss)
-            doc.put_note(c)
             copies[c.id] = c
             if m.id == p["anchor"].id:
                 p["anchor"] = c
+        doc.put_notes(copies.values())
         p["orig"] = copies
         self.selection = set(copies)
 
@@ -812,11 +806,13 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         lo_start = min(n.start for n in orig.values())
         dt = max(dt, -lo_start)
         dp = max(min(dp, 127 - max(n.pitch for n in orig.values())), -min(n.pitch for n in orig.values()))
-        if (dt, dp) == p.get("applied", (0, 0)):
+        was = p.get("applied", (0, 0))
+        if (dt, dp) == was:
             return
         p["applied"] = (dt, dp)
-        for n in orig.values():
-            self.doc.put_note(note_with(n, start=n.start + dt, end=n.end + dt, pitch=n.pitch + dp))
+        # (made from where they were - moved back there, they're as they were - and the index shifted from where
+        # they are now)
+        self.doc.move_notes(notes_moved(list(orig.values()), dt, dp), dt - was[0], dp - was[1])
         if dp != p["last_dp"]:
             p["last_dp"] = dp
             self.app.player.preview(a.channel, a.pitch + dp, a.velocity, 0.2)
@@ -826,14 +822,16 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         a = p["anchor"]
         minlen = max(1, self.ppq // 32)
         t = self.snap(self.t_of(pos[0]), free=free)
+        d = t - (a.end if right else a.start)
+        if p.get("applied") == d:
+            return
+        p["applied"] = d
+        orig = list(p["orig"].values())
         if right:
-            d = t - a.end
-            for n in p["orig"].values():
-                self.doc.put_note(note_with(n, end=max(n.start + minlen, n.end + d)))
+            self.doc.put_notes(notes_retimed(orig, ends=[max(n.start + minlen, n.end + d) for n in orig]), ("end",))
         else:
-            d = t - a.start
-            for n in p["orig"].values():
-                self.doc.put_note(note_with(n, start=max(0, min(n.end - minlen, n.start + d))))
+            self.doc.put_notes(notes_retimed(orig, starts=[max(0, min(n.end - minlen, n.start + d)) for n in orig]),
+                               ("start",))
 
     def _mouse_up(self, e):
         p = self.press

@@ -557,9 +557,9 @@ class LanesMixin:
             if (ch, cc) in ser:
                 ticks, vals, ids = ser[(ch, cc)]
                 after = self._value_at(ticks, vals, t1)
-                for t, eid in zip(ticks.tolist(), ids):
-                    if t0 <= t <= t1:
-                        doc.remove_event(eid)
+                lo, hi = int(np.searchsorted(ticks, t0, "left")), int(np.searchsorted(ticks, t1, "right"))
+                for eid in ids[lo:hi]:                                 # (those drawn over: found, not looked for)
+                    doc.remove_event(eid)
             for t, v in thin:
                 doc.put_event(Event(doc.new_id(), track, int(t), 0, cc_payload(ch, cc, v)))
             if thin[-1][1] != after:
@@ -577,9 +577,8 @@ class LanesMixin:
         for ch in chans:
             if (ch, cc) in ser:
                 ticks, vals, ids = ser[(ch, cc)]
-                for t, eid in zip(ticks.tolist(), ids):
-                    if t == tick:
-                        doc.remove_event(eid)
+                for eid in ids[int(np.searchsorted(ticks, tick, "left")):int(np.searchsorted(ticks, tick, "right"))]:
+                    doc.remove_event(eid)
             doc.put_event(Event(doc.new_id(), doc.track_for_channel(ch), int(tick), 0, cc_payload(ch, cc, value)))
         doc.commit()
         name = {64: "Sustain", 66: "Sostenuto", 67: "Soft"}[cc]

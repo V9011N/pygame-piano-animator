@@ -24,7 +24,6 @@ No pygame drawing here (hands.py imports pygame, but nothing is drawn).
 from __future__ import annotations
 
 import collections
-import gc
 import io
 import math
 import pickle
@@ -38,9 +37,19 @@ SCALARS = (int, float, str, bytes, bool, type(None))
 def build_song(rows, controls, duration):
     """
     A MidiSong of the hands' notes and {id(note): finger}: rows = [(pitch, start s, end s, velocity, track,
-    hand, finger, gliss)], controls = [(time s, controller, value)] (the pedals).
+    hand, finger, gliss)], controls = [(time s, controller, value)] (the pedals) - or each as columns, as the
+    editor sends them (HandsPanel._inputs: quick to make and to pickle): {pitch, start, end, velocity, track, hand
+    (document.HAND_CODE), finger (0: none), gliss} and {time, cc, value} arrays.
     """
     from midi_loader import HIGHEST_PIANO_KEY, LOWEST_PIANO_KEY, MidiSong, Note, TrackInfo
+    if isinstance(rows, dict):
+        from .document import HAND_OF_CODE
+        rows = list(zip(rows["pitch"].tolist(), rows["start"].tolist(), rows["end"].tolist(),
+                        rows["velocity"].tolist(), rows["track"].tolist(),
+                        [HAND_OF_CODE[h] for h in rows["hand"].tolist()], [f or None for f in rows["finger"].tolist()],
+                        rows["gliss"].tolist()))
+    if isinstance(controls, dict):
+        controls = list(zip(controls["time"].tolist(), controls["cc"].tolist(), controls["value"].tolist()))
     notes = [Note(p, s, max(e, s + 0.02), max(1, min(127, v)), tr, h, f, g)
              for p, s, e, v, tr, h, f, g in rows if LOWEST_PIANO_KEY <= p <= HIGHEST_PIANO_KEY]
     tracks = sorted({n.track for n in notes})
@@ -151,11 +160,15 @@ class Loader:
         self.done = False
 
     def step(self, budget):
-        """Take in pieces (and work on them) for about `budget` seconds - at least one part; True once it's all in."""
+        """
+        Take in pieces (and work on them) for about `budget` seconds - at least one part; True once it's all in. The
+        garbage collector held off meanwhile (run again and again over the new objects, it doubled the time), and
+        what was made kept out of its passes after (document._bulk: re-enabled with thousands of new objects
+        waiting, its next pass over everything alive held up a frame 60 ms).
+        """
+        from .document import _bulk
         end = time.perf_counter() + budget
-        was = gc.isenabled()
-        gc.disable()                               # (the collector, run again and again over the new objects,
-        try:                                       # doubled the time)
+        with _bulk():
             while not self.done:
                 if self._jobs:
                     try:
@@ -166,9 +179,6 @@ class Loader:
                     self._take(self._u.load())
                 if time.perf_counter() >= end:
                     break
-        finally:
-            if was:
-                gc.enable()
         return self.done
 
     def _take(self, piece):

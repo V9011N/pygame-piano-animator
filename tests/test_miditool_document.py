@@ -6,8 +6,8 @@ import pytest
 
 from miditool_support import app, ht_read_markers  # noqa: F401
 from miditool import smf
-from miditool.document import (NO_OFF, Document, Event, ExportError, Note, marker_bytes, note_with,
-                               parse_marker)
+from miditool.document import (NEW, NO_OFF, Document, Event, ExportError, Note, marker_bytes, note_with,
+                               notes_moved, notes_retimed, notes_with, parse_marker)
 from miditool.smf import META, MIDI
 
 
@@ -88,8 +88,9 @@ def test_unclosed_and_orphan_events_are_kept():
 
 def _same_index(a, b):
     import numpy as np
-    assert [n.id for n in a.notes] == [n.id for n in b.notes]
-    for f in ("start", "end", "pitch", "channel", "velocity", "ids"):
+    from miditool.document import INDEX_FIELDS
+    assert [n.id for n in a.notes] == [n.id for n in b.notes] and all(x is y for x, y in zip(a.notes, b.notes))
+    for f, _, _ in INDEX_FIELDS:
         assert np.array_equal(getattr(a, f), getattr(b, f)) and getattr(a, f).dtype == getattr(b, f).dtype, f
     assert a.max_len >= b.max_len and a.pos == b.pos
 
@@ -155,7 +156,7 @@ def test_a_drag_patches_the_index_and_keeps_what_it_didnt_touch(monkeypatch):
         doc.end_tick()
     doc.commit()
     assert not made                                       # (patched every time)
-    assert doc.pedal_series() is pedals and doc._cache["events_end"][0] == doc.events_rev
+    assert doc.pedal_series() is pedals and doc._events_end is not None
     tempo = next(e for e in doc.events.values() if e.is_tempo)
     doc.put_event(Event(tempo.id, tempo.track, tempo.tick, META, bytes([0x51, 7, 161, 32]), tempo.pos))
     assert doc.pedal_series() is pedals                   # (a tempo change isn't a pedal's)
@@ -164,6 +165,229 @@ def test_a_drag_patches_the_index_and_keeps_what_it_didnt_touch(monkeypatch):
     assert doc.pedal_series() is not pedals
     doc.undo()
     assert doc.pedal_series()[(0, 64)][1][0] == first.payload[2]
+
+
+def _random_notes(rnd, k, first_id=1):
+    out = []
+    for i in range(k):
+        s = rnd.randint(0, 9000)
+        out.append(Note(first_id + i, rnd.randint(0, 3), rnd.randint(0, 15), rnd.randint(20, 100), s,
+                        s + rnd.randint(1, 500), rnd.randint(1, 127), rnd.randint(0, 64), rnd.choice([0x80, 0x90]),
+                        rnd.choice([None, "R", "L"]), rnd.choice([None, 1, 2, 3, 4, 5]), rnd.random() < 0.1,
+                        rnd.choice([NEW, 3, 17]), rnd.choice([NEW, NO_OFF, 5])))
+    return out
+
+
+def test_many_notes_are_made_and_put_at_once_as_one_by_one():
+    """notes_with / notes_moved make exactly what note_with makes (a note moved in time or to another track placed
+    anew in its track), and put_notes / remove_notes leave the document - and its undo and redo - as put_note and
+    remove_note one by one would."""
+    from miditool.document import NoteIndex
+    rnd = random.Random(3)
+    ns = _random_notes(rnd, 400)
+    for dt, dp in ((0, 1), (5, 0), (-3, -2), (0, 0)):
+        assert notes_moved(ns, dt, dp) == [note_with(n, start=n.start + dt, end=n.end + dt, pitch=n.pitch + dp)
+                                           for n in ns]
+    starts = [n.start + rnd.choice([0, 0, 4]) for n in ns]
+    ends = [n.end + rnd.choice([0, 9]) for n in ns]
+    tracks = [rnd.choice([n.track, 2]) for n in ns]
+    fingers = [rnd.choice([None, 1, 5]) for _ in ns]
+    for cols in ({"start": starts}, {"end": ends}, {"start": starts, "end": ends, "pitch": [60] * len(ns)},
+                 {"track": tracks}, {"track": tracks, "on_pos": 7}, {"velocity": 64}, {"channel": 3},
+                 {"hand": "L", "finger": fingers, "gliss": False}, {}):
+        one = [note_with(n, **{f: (v[i] if isinstance(v, list) else v) for f, v in cols.items()})
+               for i, n in enumerate(ns)]
+        assert notes_with(ns, **cols) == one, cols
+    a, b = Document.new_empty(), Document.new_empty()
+    for doc in (a, b):
+        doc.put_notes(ns) if doc is a else [doc.put_note(n) for n in ns]
+        doc.index()
+    changed = notes_with(ns[::3], velocity=9, hand="R")
+    gone = [n.id for n in ns[1::7]]
+    a.begin("bulk")
+    a.put_notes(changed)
+    a.remove_notes(gone + [10 ** 9])                      # (one that isn't there: left alone)
+    ea = a.commit()
+    b.begin("one by one")
+    for n in changed:
+        b.put_note(n)
+    for i in gone:
+        b.remove_note(i)
+    eb = b.commit()
+    assert a.notes == b.notes and ea.notes == eb.notes and ea.moved is None
+    for step in ("undo", "redo", "undo"):
+        getattr(a, step)()
+        getattr(b, step)()
+        assert a.notes == b.notes
+        _same_index(a.index(), NoteIndex(a.notes.values()))
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_a_moved_selection_shifts_the_index_and_is_undone_the_same_way(seed, monkeypatch):
+    """Moving many notes (Document.move_notes: nudging or dragging a selection) shifts the note index by numpy
+    rather than patching it note by note or making it anew - all of them moved, or some (sorted again) - and
+    undo / redo shift it back (Edit.moved): always the same as made anew."""
+    from miditool import document as D
+    rnd = random.Random(seed)
+    doc = Document.new_empty()
+    doc.put_notes(_random_notes(rnd, 3000))
+    doc.index()
+    made = []
+    plain = D.NoteIndex.__init__
+    monkeypatch.setattr(D.NoteIndex, "__init__", lambda self, notes: (made.append(1), plain(self, notes))[1])
+
+    def check():
+        _same_index(doc.index(), plain_index(doc))
+
+    def plain_index(d):
+        ix = D.NoteIndex.__new__(D.NoteIndex)
+        plain(ix, d.notes.values())
+        return ix
+    every = list(doc.notes.values())
+    doc.begin("Transpose")
+    doc.move_notes(notes_moved(every, 120, 1), 120, 1)
+    e1 = doc.commit()
+    assert e1.moved == (120, 1) and len(e1.notes) == len(every)
+    check()
+    some = rnd.sample(list(doc.notes.values()), 500)
+    doc.begin("Move notes")
+    doc.move_notes(notes_moved(some, -60, -2), -60, -2)
+    e2 = doc.commit()
+    assert e2.moved == (-60, -2)
+    check()
+    # a drag: each step made from where the notes were, the index shifted from where they are; back where they
+    # started, nothing's changed
+    orig = {n.id: n for n in rnd.sample(list(doc.notes.values()), 1200)}
+    before = dict(doc.notes)
+    doc.begin("Move notes")
+    was = (0, 0)
+    for dt, dp in ((10, 0), (25, 1), (25, 1), (-5, 3), (0, 0)):
+        doc.move_notes(notes_moved(list(orig.values()), dt, dp), dt - was[0], dp - was[1])
+        was = (dt, dp)
+        check()
+    assert doc.commit() is None and doc.notes == before
+    for step in ("undo", "undo", "redo", "redo", "undo"):
+        getattr(doc, step)()
+        check()
+    assert not made                                       # (shifted every time, never made anew)
+    # a move with other changes in the same step: undone note by note
+    doc.begin("Move and more")
+    doc.move_notes(notes_moved(every[:50], 7, 0), 7, 0)
+    doc.put_note(note_with(doc.notes[every[60].id], velocity=3))
+    e3 = doc.commit()
+    assert e3.moved is None
+    doc.undo()
+    check()
+    # the index not made since the last change: patched later instead, the same in the end
+    doc.put_note(note_with(doc.notes[every[70].id], velocity=4))
+    doc.begin("Move notes")
+    doc.move_notes(notes_moved([doc.notes[n.id] for n in every[:900]], 3, 0), 3, 0)
+    doc.commit()
+    check()
+
+
+def test_a_resized_selection_updates_the_index_in_what_changed(monkeypatch):
+    """A selection resized (its ends, or its starts) sets just those in the note index (put_notes with `fields`,
+    NoteIndex.updated) rather than making it anew - sorted again only when the starts moved; always the same as made
+    anew, and undone as any step."""
+    from miditool import document as D
+    rnd = random.Random(4)
+    doc = Document.new_empty()
+    doc.put_notes(_random_notes(rnd, 2500))
+    doc.index()
+    made = []
+    plain = D.NoteIndex.__init__
+    monkeypatch.setattr(D.NoteIndex, "__init__", lambda self, notes: (made.append(1), plain(self, notes))[1])
+
+    def check():
+        fresh = D.NoteIndex.__new__(D.NoteIndex)
+        plain(fresh, doc.notes.values())
+        _same_index(doc.index(), fresh)
+        made.clear()
+    ns = rnd.sample(list(doc.notes.values()), 1500)
+    ends = [n.end + rnd.choice([0, 30, 200]) for n in ns]
+    assert notes_retimed(ns, ends=ends) == [note_with(n, end=e) for n, e in zip(ns, ends)]
+    doc.begin("Note length")
+    doc.put_notes(notes_retimed(ns, ends=ends), ("end",))
+    doc.commit()
+    assert not made
+    check()
+    ns = [doc.notes[n.id] for n in ns]
+    starts = [max(0, min(n.end - 1, n.start + rnd.choice([-50, 0, 40]))) for n in ns]
+    assert notes_retimed(ns, starts=starts) == [note_with(n, start=s) for n, s in zip(ns, starts)]
+    doc.begin("Note start")
+    doc.put_notes(notes_retimed(ns, starts=starts), ("start",))
+    doc.commit()
+    assert not made
+    check()
+    for step in ("undo", "undo", "redo"):
+        getattr(doc, step)()
+        check()
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_the_pedal_series_are_patched_through_edits_undo_and_redo(seed, monkeypatch):
+    """A pedal drawn changes a few of a performance's 70,000 pedal events: the series (pedal_series) are patched with
+    them rather than made anew from every event - and always the same as made anew. The track names and programs
+    follow only what changes them (names_rev), and the last event's tick is kept up to date (end_tick)."""
+    from miditool import document as D
+    rnd = random.Random(seed)
+    doc = Document.new_empty()
+    doc.begin("pedals")
+    for k in range(3000):
+        doc.put_event(Event(doc.new_id(), rnd.randint(1, 2), rnd.randint(0, 50000), MIDI,
+                            bytes([0xB0 | rnd.randint(0, 1), rnd.choice([64, 66, 67, 7]), rnd.randint(0, 127)]),
+                            rnd.choice([D.NEW, k])))
+    doc.commit()
+
+    def anew():
+        out = {}
+        for e in sorted((e for e in doc.events.values() if e.is_cc and e.payload[1] in D.PEDAL_CCS),
+                        key=lambda e: (e.tick, e.track, e.pos if e.pos >= 0 else D.NEW_POS + e.id)):
+            out.setdefault((e.payload[0] & 0x0F, e.payload[1]), []).append((e.tick, e.payload[2], e.id))
+        return out
+
+    def same():
+        got, want = doc.pedal_series(), anew()
+        assert set(got) == set(want)
+        for k, rows in want.items():
+            t, v, ids = got[k]
+            assert (t.tolist(), v.tolist(), ids) == tuple(list(c) for c in zip(*rows)), k
+        assert doc.end_tick() == max([e.tick for e in doc.events.values()] + [0])
+    same()
+    made = []
+    plain = D._pedal_arrays
+    monkeypatch.setattr(D, "_pedal_arrays", lambda entries: (made.append(1), plain(entries))[1])
+    names = doc.track_name(1), doc.names_rev
+    for _ in range(120):
+        evs = [e for e in doc.events.values() if e.is_cc]
+        r = rnd.random()
+        if r < 0.3:
+            doc.begin("draw")
+            for _ in range(rnd.randint(1, 6)):
+                doc.put_event(Event(doc.new_id(), 1, rnd.randint(0, 52000), MIDI,
+                                    bytes([0xB0, rnd.choice([64, 67]), rnd.randint(0, 127)]), D.NEW))
+            for e in rnd.sample(evs, 3):
+                doc.remove_event(e.id)
+            doc.commit()
+        elif r < 0.5:
+            e = rnd.choice(evs)                            # (moved, re-valued - or no longer a pedal, or now one)
+            doc.put_event(Event(e.id, e.track, max(0, e.tick + rnd.randint(-900, 900)), MIDI,
+                                bytes([e.payload[0], rnd.choice([64, 66, 7]), rnd.randint(0, 127)]), e.pos))
+        elif r < 0.6:
+            doc.remove_event(max(evs, key=lambda e: e.tick).id)     # (the last event gone)
+        elif r < 0.8 and len(doc.undo_stack) > 1:
+            doc.undo()
+        else:
+            doc.redo()
+        same()
+        assert (doc.track_name(1), doc.names_rev) == names     # (no name or program among them)
+    assert not made                                       # (patched every time)
+    named = next(e for e in doc.events.values() if e.track == 1 and e.kind == META and e.payload[0] == 0x03)
+    doc.put_event(Event(named.id, 1, named.tick, META, bytes([0x03]) + b"Piano right", named.pos))
+    assert doc.names_rev != names[1] and doc.track_name(1) == "Piano right"
+    doc.undo()
+    assert doc.track_name(1) == names[0]
 
 
 def test_the_timing_events_are_kept_apart_through_edits_undo_and_redo():

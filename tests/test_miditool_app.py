@@ -7,7 +7,7 @@ import pytest
 
 from miditool_support import app, cell, click, drag, ev, key, note_pos, pump, settle  # noqa: F401
 from miditool.document import Document, Event, Note
-from miditool.smf import META
+from miditool.smf import META, MIDI
 
 
 # --------------------------------------------------------------------------- #
@@ -68,6 +68,128 @@ def test_move_resize_delete_undo(app):
     assert not doc.notes
     key(app, pygame.K_z, pygame.KMOD_CTRL)
     assert len(doc.notes) == 4
+
+
+def test_a_big_selection_moves_all_at_once_and_back(app, monkeypatch):
+    """Select all, then the arrows and a drag (Ctrl: copies) - the notes moved all at once (Document.move_notes:
+    one by one, a performance's 25,000 took 250 ms), the note index shifted with them rather than made anew - and
+    undo brings them back."""
+    import random
+    from miditool import document as D
+    ed, doc = app.editor, app.editor.doc
+    rnd = random.Random(5)
+    doc.begin("setup")
+    for _ in range(600):
+        s = ed.ppq * rnd.randint(0, 12) // 4
+        doc.put_note(Note(doc.new_id(), 1, rnd.randint(0, 1), rnd.randint(57, 66), s, s + ed.ppq // 4, 80))
+    doc.commit()
+    pump(app, 2)
+    before = dict(doc.notes)
+
+    def same_index():
+        ix, fresh = doc.index(), D.NoteIndex(doc.notes.values())
+        assert [n.id for n in ix.notes] == [n.id for n in fresh.notes]
+        for f, _, _ in D.INDEX_FIELDS:
+            assert (getattr(ix, f) == getattr(fresh, f)).all(), f
+    key(app, pygame.K_a, pygame.KMOD_CTRL)
+    assert ed.selection == set(doc.notes)
+    key(app, pygame.K_UP)
+    key(app, pygame.K_RIGHT)
+    step = doc.undo_stack[-1].moved[0]
+    assert doc.undo_stack[-2].moved == (0, 1) and step > 0
+    assert all((doc.notes[i].pitch, doc.notes[i].start) == (n.pitch + 1, n.start + step) for i, n in before.items())
+    same_index()
+    # one of them dragged a beat right: the whole selection goes
+    now = dict(doc.notes)
+    n = min(now.values(), key=lambda n: (n.start, abs(n.pitch - 61)))
+    a = note_pos(ed, n)
+    assert ed.note_at(a) is not None
+    drag(app, a, (a[0] + int(ed.x_of(ed.ppq) - ed.x_of(0)), a[1]))
+    assert doc.undo_stack[-1].moved == (ed.ppq, 0)
+    assert all(doc.notes[i].start == m.start + ed.ppq and doc.notes[i].pitch == m.pitch for i, m in now.items())
+    same_index()
+    for _ in range(3):
+        key(app, pygame.K_z, pygame.KMOD_CTRL)
+        same_index()
+    assert doc.notes == before
+    # Ctrl+drag: copies of them all, moved; the first ones stay
+    pump(app, 2)
+    key(app, pygame.K_a, pygame.KMOD_CTRL)
+    n = min(before.values(), key=lambda n: (n.start, abs(n.pitch - 61)))
+    a = note_pos(ed, n)
+    monkeypatch.setattr(pygame.key, "get_mods", lambda: pygame.KMOD_CTRL)
+    drag(app, a, (a[0] + int(ed.x_of(ed.ppq) - ed.x_of(0)), a[1]))
+    monkeypatch.setattr(pygame.key, "get_mods", lambda: 0)
+    assert len(doc.notes) == 2 * len(before) and all(doc.notes[i] == m for i, m in before.items())
+    copies = [m for i, m in doc.notes.items() if i not in before]
+    assert sorted((m.start, m.pitch) for m in copies) == sorted((m.start + ed.ppq, m.pitch) for m in before.values())
+    same_index()
+    key(app, pygame.K_z, pygame.KMOD_CTRL)
+    assert doc.notes == before
+    same_index()
+
+
+def test_the_planner_and_the_hands_get_what_they_got_note_by_note(app):
+    """What the planner and the hands are sent after every edit comes as columns from the note index now
+    (Document.planner_columns, FingeringMixin._job_inputs, HandsPanel._inputs): the same notes as made one by one -
+    drums left out, a note's own fingering kept, else the suggestion's - only in time order, and quick to pickle."""
+    import random
+    from miditool import fingerjob, handsjob
+    from miditool.document import DRUM_CHANNEL, tempo_payload
+    ed, doc = app.editor, app.editor.doc
+    rnd = random.Random(8)
+    doc.begin("setup")
+    for _ in range(500):
+        s = rnd.randint(0, ed.ppq * 40)
+        doc.put_note(Note(doc.new_id(), rnd.randint(0, 2), rnd.choice([0, 0, 1, DRUM_CHANNEL]), rnd.randint(30, 95),
+                          s, s + rnd.randint(1, ed.ppq), rnd.randint(1, 127), hand=rnd.choice([None, None, "R", "L"]),
+                          finger=rnd.choice([None, None, 2, 4]), gliss=rnd.random() < 0.05))
+    for k in range(60):
+        doc.put_event(Event(doc.new_id(), 1, rnd.randint(0, ed.ppq * 40), MIDI,
+                            bytes([0xB0 | rnd.choice([0, 1]), rnd.choice([64, 66, 67]), rnd.choice([0, 127, 70])])))
+    doc.put_event(Event(doc.new_id(), 0, ed.ppq * 9, META, tempo_payload(73)))
+    doc.commit()
+    ed.sugg = {n.id: (rnd.choice(["R", "L"]), rnd.choice([None, 1, 3, 5]), rnd.random() < 0.05)
+               for n in doc.notes.values() if rnd.random() < 0.8}
+    # the planner: as _rows made them
+    assert sorted(fingerjob.as_rows(ed._job_inputs()[0])) == sorted(ed._rows())
+    # the hands: as _inputs made them, note by note
+    sugg = ed.sugg
+    notes = [n for n in doc.notes.values() if n.channel != DRUM_CHANNEL and (n.hand or n.id in sugg)]
+    on, off = doc.note_seconds(notes)
+    rows = []
+    for n, s, e in zip(notes, on.tolist(), off.tolist()):
+        hand, finger, gliss = n.hand, n.finger, n.gliss
+        sg = sugg.get(n.id)
+        if sg is not None:
+            hand = hand or sg[0]
+            if not finger and not gliss:
+                finger, gliss = sg[1], sg[2]
+        rows.append((n.pitch, s, e, n.velocity, n.track, hand or ("L" if n.pitch < 60 else "R"), finger, gliss))
+    tm = doc.tempo_map()
+    controls = []
+    for (ch, cc), (ticks, values, _) in doc.pedal_series().items():
+        controls += zip(tm.to_seconds(ticks).tolist(), [cc] * len(values), values.tolist())
+    got_rows, got_controls, duration, _ = app.panel._inputs()
+    song, _ = handsjob.build_song(got_rows, got_controls, duration)
+    assert sorted((n.pitch, n.start, n.velocity, n.track, n.hand, n.finger, n.gliss) for n in song.notes) == \
+        sorted((p, s, max(1, min(127, v)), tr, h, f, g) for p, s, e, v, tr, h, f, g in rows)
+    assert sorted(song.raw_controls) == sorted(controls)
+    assert duration == max(e for _, _, e, *_ in rows) + 1.0 and len(song.notes) == len(rows)
+
+
+def test_a_file_opened_has_what_the_first_frames_need(app):
+    """Opening a document makes the note index, the pedals, what the planner and the hands are sent, and the tracks'
+    names and programs there and then (Document.warm) - in the first frame, a performance's took 100-150 ms."""
+    doc = Document.new_empty()
+    doc.begin("setup")
+    for k in range(50):
+        doc.put_note(Note(doc.new_id(), 1, 0, 60 + k % 12, 120 * k, 120 * k + 100, 80))
+        doc.put_event(Event(doc.new_id(), 1, 120 * k, MIDI, bytes([0xB0, 64, 127 if k % 2 else 0])))
+    doc.commit()
+    doc._cache.clear()
+    app.editor.set_document(doc)
+    assert {"index", "pedals", "planner_columns", "track_names", "programs", "end"} <= set(doc._cache)
 
 
 def test_select_left_and_right_of_the_cursor(app):

@@ -101,13 +101,28 @@ def track_hands(tracks, mean_pitch):
     return {}
 
 
+def as_rows(rows):
+    """
+    The rows as tuples: given as columns - {id, pitch, start, end, velocity, track, hand (document.HAND_CODE),
+    finger (0: none), gliss} arrays, as the editor sends them (Document.planner_columns: quick to make and to
+    pickle) - they're made here, in the worker.
+    """
+    if not isinstance(rows, dict):
+        return rows
+    from .document import HAND_OF_CODE
+    return list(zip(rows["id"].tolist(), rows["pitch"].tolist(), rows["start"].tolist(), rows["end"].tolist(),
+                    rows["velocity"].tolist(), rows["track"].tolist(), [HAND_OF_CODE[h] for h in rows["hand"].tolist()],
+                    [f or None for f in rows["finger"].tolist()], rows["gliss"].tolist()))
+
+
 def suggest(rows, tracks, planner=None):
     """
     rows: [(id, pitch, start s, end s, velocity, track, hand, finger, gliss)] (hand/finger/gliss: the
-    note's own fingering, from the file or the editor). tracks: {index: (name, program, note count)}.
-    Returns {id: (hand, finger or None, gliss)} for every note fingered: a note's own hand and finger are
-    kept as they are; what it lacks is worked out.
+    note's own fingering, from the file or the editor), or the same as columns (as_rows). tracks: {index:
+    (name, program, note count)}. Returns {id: (hand, finger or None, gliss)} for every note fingered: a note's
+    own hand and finger are kept as they are; what it lacks is worked out.
     """
+    rows = as_rows(rows)
     pianist = profiles.prepare(planner)
     keep = piano_tracks(tracks)
     notes = [PNote(*r) for r in rows if r[5] in keep]
@@ -160,6 +175,7 @@ def resolve(rows, free, hand, planner=None):
     rows: like suggest's, every note of the song (the context) with hand/finger as they stand (suggested
     fingers included). Returns {id: finger}.
     """
+    rows = as_rows(rows)
     pianist = profiles.prepare(planner)
     notes = [PNote(*r) for r in rows]
     mine = [n for n in notes if n.id in free]
@@ -181,6 +197,7 @@ def resolve(rows, free, hand, planner=None):
 
 def difficulty(rows, hand, planner=None):
     """{id: cost} of a hand's fingering as it stands (Hand-thesia's score_fingering)."""
+    rows = as_rows(rows)
     pianist = profiles.prepare(planner)
     notes = [PNote(*r) for r in rows]
     hn = [n for n in notes if n.hand == hand and n.finger]

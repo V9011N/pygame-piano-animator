@@ -212,7 +212,7 @@ def bake(doc, bpm, keep_timing=False):
     end moves to the tick that sounds at the moment it did. Returns that move's tick maps (forward: old -> new,
     back: new -> old), or None when nothing moved.
     """
-    from .document import Event, event_with, note_with, tempo_payload
+    from .document import Event, event_with, notes_with, tempo_payload
     if doc.division & 0x8000:
         raise ValueError("an SMPTE-timed file counts frames, not beats: it has no tempo to bake")
     tm = doc.tempo_map()                         # (the timing being baked in)
@@ -239,9 +239,11 @@ def bake(doc, bpm, keep_timing=False):
         ends = np.fromiter((n.end for n in notes), np.int64, len(notes))
         a = moved(starts)
         b = np.maximum(moved(ends), a + (ends > starts))             # (a note keeps some length)
-        for n, s, e in zip(notes, a.tolist(), b.tolist()):
-            if s != n.start or e != n.end:
-                doc.put_note(note_with(n, start=s, end=e, on_pos=n.on_pos, off_pos=n.off_pos))
+        shifted = [(n, s, e) for n, s, e in zip(notes, a.tolist(), b.tolist()) if s != n.start or e != n.end]
+        if shifted:                                  # (all at once: a performance's 25,000 one by one, 150+ ms)
+            ns = [n for n, _, _ in shifted]
+            doc.put_notes(notes_with(ns, start=[s for _, s, _ in shifted], end=[e for _, _, e in shifted],
+                                     on_pos=[n.on_pos for n in ns], off_pos=[n.off_pos for n in ns]))
     evs = list(doc.events.values())
     for ev, t in zip(evs, moved([ev.tick for ev in evs]).tolist()):
         if t != ev.tick:

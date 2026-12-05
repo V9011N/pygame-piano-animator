@@ -19,9 +19,11 @@ them meanwhile (hands_waiting).
 """
 from __future__ import annotations
 
+import itertools
 import math
 import time
 
+import numpy as np
 import pygame
 
 import pianist as pianists
@@ -31,7 +33,7 @@ from hands import HOLD_BUDGET, draw_hands, hands_waiting, live_poses, prepare_ha
 from midi_loader import LEFT, RIGHT
 
 from . import handsjob
-from .document import DRUM_CHANNEL
+from .document import HAND_CODE, _bulk
 from .theme import TEXT_DIM, mix, px
 
 STRIP_H = 20                 # the hidden panel's strip at the bottom (its arrow)
@@ -50,6 +52,7 @@ class HandsPanel:
         self.perf = None
         self.built_for = None            # the key (_key) the hands on screen were built for
         self._asked = None               # the key of the last build asked for (handsjob.build in a worker)
+        self._sugg_arrays = None         # (Editor.sugg, its ids sorted, hands, fingers, gliss): _suggested
         self._loading = None             # (key, handsjob.Loader): new hands being taken in, a little each frame
         self._retiring = []              # the last hands (and their song...) being let go of, a little each frame
         self._wait = 0.0
@@ -108,27 +111,55 @@ class HandsPanel:
                 getattr(p, "modified", None))
 
     def _inputs(self):
-        """What handsjob.build takes, from the document and the suggestions (this side: the document is here)."""
+        """
+        What handsjob.build takes, from the document and the suggestions (this side: the document is here) - as
+        columns (numpy arrays): made note by note, a performance's 25,000 took 25-50 ms after every edit, and as
+        tuples they held the interpreter 10-20 ms more on their way to the worker.
+        """
         ed = self.mode.editor
         doc = ed.doc
-        sugg = ed.sugg
-        notes = [n for n in doc.notes.values() if n.channel != DRUM_CHANNEL and (n.hand or n.id in sugg)]
-        on, off = doc.note_seconds(notes)
-        rows = []
-        for n, s, e in zip(notes, on.tolist(), off.tolist()):
-            hand, finger, gliss = n.hand, n.finger, n.gliss
-            sg = sugg.get(n.id)
-            if sg is not None:
-                hand = hand or sg[0]
-                if not finger and not gliss:
-                    finger, gliss = sg[1], sg[2]
-            rows.append((n.pitch, s, e, n.velocity, n.track, hand or (LEFT if n.pitch < 60 else RIGHT), finger, gliss))
+        c = doc.planner_columns()
+        sh, sf, sg, has = self._suggested(c["id"])
+        own = c["hand"]
+        keep = (own != 0) | has                             # (a hand of its own, or one suggested)
+        hand = np.where(own != 0, own, sh)
+        hand = np.where(hand != 0, hand, np.where(c["pitch"] < 60, HAND_CODE[LEFT], HAND_CODE[RIGHT]))
+        fingered = (c["finger"] != 0) | c["gliss"]          # (its own finger or glissando, else the suggestion's)
+        rows = {"pitch": c["pitch"][keep], "start": c["start"][keep], "end": c["end"][keep],
+                "velocity": c["velocity"][keep], "track": c["track"][keep], "hand": hand[keep].astype(np.int8),
+                "finger": np.where(fingered, c["finger"], sf)[keep].astype(np.int8),
+                "gliss": np.where(fingered, c["gliss"], sg)[keep]}
         tm = doc.tempo_map()
-        controls = []
-        for (ch, cc), (ticks, values, _) in doc.pedal_series().items():       # (cached: the pedals as arrays)
-            controls += zip(tm.to_seconds(ticks).tolist(), [cc] * len(values), values.tolist())
-        duration = max((e for _, _, e, *_ in rows), default=0.0) + 1.0
+        ser = list(doc.pedal_series().items())             # (cached: the pedals as arrays)
+        controls = {"time": np.concatenate([tm.to_seconds(t) for _, (t, _, _) in ser] + [np.zeros(0)]),
+                    "cc": np.concatenate([np.full(len(v), cc, np.int16) for (_, cc), (_, v, _) in ser]
+                                         + [np.zeros(0, np.int16)]),
+                    "value": np.concatenate([v for _, (_, v, _) in ser] + [np.zeros(0, np.int16)])}
+        duration = (float(rows["end"].max()) if len(rows["end"]) else 0.0) + 1.0
         return rows, controls, duration, pianists.active()
+
+    def _suggested(self, ids):
+        """The suggestions (Editor.sugg) for the notes `ids`, as arrays: hand (HAND_CODE), finger (0: none), gliss,
+        and whether there's one - the suggestions made into arrays once each time they come."""
+        sugg = self.mode.editor.sugg
+        got = self._sugg_arrays
+        if got is None or got[0] is not sugg:
+            k = len(sugg)
+            with _bulk():
+                hs, fs, gs = zip(*sugg.values()) if k else ((), (), ())
+                sid = np.fromiter(sugg.keys(), np.int64, k)
+                order = np.argsort(sid)
+                got = self._sugg_arrays = (sugg, sid[order],
+                                           np.fromiter(map(HAND_CODE.get, hs, itertools.repeat(0, k)), np.int8, k)[order],
+                                           np.fromiter((f or 0 for f in fs), np.int8, k)[order],
+                                           np.fromiter(map(bool, gs), np.bool_, k)[order])
+        _, sid, sh, sf, sg = got
+        if not len(sid):
+            none = np.zeros(len(ids), np.int8)
+            return none, none, none.astype(bool), none.astype(bool)
+        at = np.minimum(np.searchsorted(sid, ids), len(sid) - 1)
+        has = sid[at] == ids
+        return np.where(has, sh[at], 0), np.where(has, sf[at], 0), has & sg[at], has
 
     def update(self, dt):
         """Ask for the hands to be built (handsjob.build) once the suggestions are ready for what's on the roll."""

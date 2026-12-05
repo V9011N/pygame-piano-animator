@@ -21,14 +21,12 @@ suggestions real.
 """
 from __future__ import annotations
 
-from collections import Counter
-
+import numpy as np
 import pygame
 
 from . import fingerjob, profiles
 from . import theme as th
-from .document import DRUM_CHANNEL, LEFT, RIGHT, note_with
-from .smf import MIDI
+from .document import DRUM_CHANNEL, LEFT, RIGHT, note_with, notes_with
 from .theme import ACCENT, FINGER_NAMES, HAND_NAMES, px
 from .widgets import SEPARATOR, MenuItem
 
@@ -101,19 +99,8 @@ class FingeringMixin:
 
     def _track_info(self):
         doc = self.doc
-        counts = Counter(n.track for n in doc.notes.values())
-
-        def programs():
-            """Each track's first program (by time, then by its place in the track) - one pass, no sorting:
-            a performance has tens of thousands of pedal events."""
-            first = {}
-            for e in doc.events.values():
-                if e.kind == MIDI and e.payload[0] & 0xF0 == 0xC0:
-                    k = (e.tick, e.pos)
-                    if e.track not in first or k < first[e.track][0]:
-                        first[e.track] = (k, e.payload[1])
-            return {t: p for t, (_, p) in first.items()}
-        progs = doc._cached("programs", doc.events_rev, programs)
+        counts = dict(enumerate(np.bincount(doc.index().track.astype(np.int64)).tolist()))    # (each track's notes)
+        progs = doc.track_programs()
         return {ti: (doc.track_name(ti), progs.get(ti, 0), counts.get(ti, 0)) for ti in range(len(doc.tracks))}
 
     def _rows(self, use_suggestions=False, hand_of=None):
@@ -134,7 +121,10 @@ class FingeringMixin:
         return rows
 
     def _job_inputs(self):
-        return self._rows(), self._track_info(), self.app.profiles.planner_input()
+        """fingerjob.suggest's input: the rows (as _rows makes them) as columns - fingerjob.as_rows."""
+        c = self.doc.planner_columns()
+        rows = dict(c, end=np.maximum(c["end"], c["start"] + 0.05))
+        return rows, self._track_info(), self.app.profiles.planner_input()
 
     def _resolve(self, rows, ids, hand):
         """fingerjob.resolve here and now (a few notes), then the planner back on the active pianist."""
@@ -176,9 +166,8 @@ class FingeringMixin:
         rows = self._rows(use_suggestions=True, hand_of={i: hand for i in ids})
         got = self._resolve(rows, ids, hand)
         self.doc.begin(f"{len(ids)} notes → {HAND_NAMES[hand].lower()}")
-        for i in ids:
-            n = self.doc.notes[i]
-            self.doc.put_note(note_with(n, hand=hand, finger=got.get(i), gliss=False))
+        self.doc.put_notes(notes_with([self.doc.notes[i] for i in ids], hand=hand, finger=[got.get(i) for i in ids],
+                                      gliss=False))
         self.doc.commit()
         self.say(f"{len(ids)} note{'s' if len(ids) != 1 else ''} → {HAND_NAMES[hand].lower()}; "
                  "fingering worked out for them")
@@ -189,8 +178,7 @@ class FingeringMixin:
             self.say("No fingering to clear there")
             return
         self.doc.begin(f"Clear fingering of {len(ids)} notes")
-        for i in ids:
-            self.doc.put_note(note_with(self.doc.notes[i], hand=None, finger=None, gliss=False))
+        self.doc.put_notes(notes_with([self.doc.notes[i] for i in ids], hand=None, finger=None, gliss=False))
         self.doc.commit()
         self.say(f"Fingering cleared from {len(ids)} note{'s' if len(ids) != 1 else ''}")
 
@@ -199,19 +187,21 @@ class FingeringMixin:
             self.say("The suggestions are still being worked out - try again in a moment")
             return
         pool = ids if ids is not None else list(self.doc.notes)
-        todo = []
+        notes, sgs = [], []
         for i in pool:
             n = self.doc.notes.get(i)
             sg = self.sugg.get(i)
             if n is None or sg is None or n.finger or n.gliss or not (sg[1] or sg[2]):
                 continue
-            todo.append(note_with(n, hand=n.hand or sg[0], finger=sg[1], gliss=sg[2]))
-        if not todo:
+            notes.append(n)
+            sgs.append(sg)
+        if not notes:
             self.say("Nothing to apply: those notes already have their own fingering")
             return
+        todo = notes_with(notes, hand=[n.hand or sg[0] for n, sg in zip(notes, sgs)], finger=[sg[1] for sg in sgs],
+                          gliss=[sg[2] for sg in sgs])
         self.doc.begin(f"Apply suggested fingering ({len(todo)} notes)")
-        for n in todo:
-            self.doc.put_note(n)
+        self.doc.put_notes(todo)
         self.doc.commit()
         self.say(f"Suggested fingering applied to {len(todo)} notes - Export MIDI writes it into the file")
 
@@ -235,16 +225,15 @@ class FingeringMixin:
         hand = self.hand_of(self.doc.notes[ids[0]])
         if on:
             self.doc.begin(f"{len(ids)} notes → glissando")
-            for i in ids:
-                self.doc.put_note(note_with(self.doc.notes[i], hand=self.doc.notes[i].hand or hand, finger=None, gliss=True))
+            notes = [self.doc.notes[i] for i in ids]
+            self.doc.put_notes(notes_with(notes, hand=[n.hand or hand for n in notes], finger=None, gliss=True))
             self.doc.commit()
             self.say(f"{len(ids)} notes marked as a glissando")
         else:
             rows = self._rows(use_suggestions=True)
             got = self._resolve(rows, ids, hand)
             self.doc.begin(f"{len(ids)} notes → not a glissando")
-            for i in ids:
-                self.doc.put_note(note_with(self.doc.notes[i], gliss=False, finger=got.get(i)))
+            self.doc.put_notes(notes_with([self.doc.notes[i] for i in ids], gliss=False, finger=[got.get(i) for i in ids]))
             self.doc.commit()
             self.say(f"{len(ids)} notes are no longer a glissando; fingering worked out for them")
 
