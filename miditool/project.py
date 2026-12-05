@@ -72,7 +72,7 @@ def load(path):
     with open(path, encoding="utf-8") as fh:
         obj = json.load(fh)
     if obj.get("format") != FORMAT:
-        raise ValueError("not a MIDI Tool project")
+        raise ValueError("not a MIDI Editor project")
     data = base64.b64decode(obj["midi"])
     doc = Document.from_bytes(data, obj.get("source_path"))
     doc.project_path = path

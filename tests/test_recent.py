@@ -44,6 +44,7 @@ def test_the_list_keeps_the_newest_five_setups_once_each(tmp_path):
     assert recent.describe(got[0]) == ("s3.mid", "Play  ·  synced to take.wav at 75%")
     assert recent.describe(got[1]) == ("s3.mid", "Play  ·  soundfont Grand")
     assert recent.describe(got[2]) == ("s3.mid", "MIDI Editor")
+    assert recent.describe({"mode": "edit", "midi": "/x/piece.miditool"}) == ("piece.miditool", "MIDI Editor  ·  project")
     recent.remove(got[1])
     assert len(recent.entries()) == 4 and recent.entries()[1]["mode"] == "edit"
 

@@ -37,7 +37,7 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 
 | File | Role |
 |---|---|
-| `main.py` | `App` (window, synth, mode switching, frame clock, performance overlay, `open_recent`), `MainMenu` (+ `RecentView`), `Visualizer` (falling notes) |
+| `main.py` | `App` (window, synth, mode switching, frame clock, performance overlay, `open_recent`, `open_file`: a MIDI Editor project to the editor, anything else to play), `MainMenu` (+ `RecentView`), `Visualizer` (falling notes) |
 | `app_settings.py` | `SettingsScreen`: keyboard position (dragged; `common.set_keyboard_place`), keyboard type, frame rate cap (`App.set_fps_cap`), performance overlay, soundfont (`App.set_soundfont`), font (`App.set_font`, `FontPicker`) |
 | `sf_synth.py` | A chosen soundfont: `SoundfontOut` (MidiOut's interface, the pedals played here) driving `sf2.Synth` in a process of its own (`_player_process`, `RemoteSynth` over a pipe), `MixerStream` (its sound through pygame's mixer), `make_synth` (falls back to the system synth) |
 | `sf2.py` | The built-in SoundFont player (.sf2 / .sf3) in numpy: zones, loops, volume envelope; no compiled package |

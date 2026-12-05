@@ -22,7 +22,10 @@ Detailed design notes, kept up to date as features were added. Start with `CLAUD
   - `App` owns the window, the synth and the current mode.
   - `MainMenu`: Play (browse → falling notes), MIDI Editor (browse → editor; "General MIDI Editor including
     fingering editing, MIDI imposing, and more" - the fingering editor until v26.1.22.SNAPSHOT-03), Recent,
-    Pianists & hands.
+    Pianists & hands. The MIDI Editor's browser offers MIDI files and the editor's projects (`.miditool`, the
+    editor's own filter `miditool.filedialogs.OPEN_TYPES`); a project can't be played, so wherever a file comes to
+    the player - dropped on the menu or the player, chosen to play, named on the command line - `App.open_file`
+    (`is_project_file`) opens a project in the editor instead (v26.1.22).
     Its layout fits the buttons, Quit and the active pianist between the title and the tip above the keyboard
     (`MENU_*`); in a small window (under `MENU_BUTTON_MIN_H` 54 px a button) the buttons lose their second
     lines and the title moves up, and the tip is left out if it still doesn't fit.
@@ -901,7 +904,8 @@ editor (which it replaces: the old `editor.py` is gone), brought in as the `midi
   ("R3", "Lg"...: the same markers `midi_loader` reads), then reads the file back and refuses to keep it if anything
   differs. Undo works by transaction (`begin` / `commit`). A loaded song without a MIDI file of its own (a PIG
   file, notes made in memory) becomes a new document at 120 BPM (`Document.from_song`: a hand per track, the
-  pedals with the right hand). Projects (`.miditool`): the exported MIDI plus the editor's state.
+  pedals with the right hand). Projects (`.miditool`): the exported MIDI plus the editor's state - opened from the
+  editor's Open, the main menu's MIDI Editor, a drop on the window or Recent ("MIDI Editor · project").
 - Layout, top to bottom: top bar (Open MIDI… - new, on top, append -, Save Project…, Export MIDI, undo / redo,
   select left / right of the cursor, Draw, Snap, Fingering…, Impose…, Menu; the volume - `common.VolumeSlider`,
   Hand-thesia's synth -, play and the time); status line (messages, the hovered note, channel chips); ruler;

@@ -139,6 +139,49 @@ def test_new_hands_are_taken_in_a_little_each_frame(screen, monkeypatch):
     mode.render()
 
 
+def test_the_midi_editor_opens_its_projects_from_the_menu(screen, monkeypatch, tmp_path):
+    """The main menu's MIDI Editor offers MIDI files and the editor's projects (.miditool) to choose from, and a
+    project - chosen there, or dropped on the menu or on the player - opens in the editor: it can't be played."""
+    from miditool import project
+    from miditool.document import note_with
+    app = app_on(screen)
+    app.edit(midi_path("demo_song.mid"))
+    ed = app.mode.editor
+    n = min(ed.doc.notes.values(), key=lambda n: n.start)
+    ed.doc.put_note(note_with(n, velocity=3))             # (an edit the project keeps)
+    path = str(tmp_path / "piece.miditool")
+    project.save(path, ed)
+
+    def opened():
+        mode = app.mode
+        assert type(mode).__name__ == "EditorMode" and mode.editor.doc.project_path == path
+        assert any(m.velocity == 3 for m in mode.editor.doc.notes.values())
+    app.menu()
+    asked = {}
+
+    def pick(title="", initialdir=None, filetypes=None):
+        asked.update(title=title, filetypes=filetypes)
+        return path
+    monkeypatch.setattr(main, "pick_file", pick)
+    app.mode._do("edit")
+    assert any(".miditool" in patterns for _, patterns in asked["filetypes"]) and "project" in asked["title"]
+    opened()
+    app.menu()
+    app.handle_event(pygame.event.Event(pygame.DROPFILE, file=path))
+    opened()
+    app.play(midi_path("demo_song.mid"))
+    assert isinstance(app.mode, main.Visualizer)
+    app.handle_event(pygame.event.Event(pygame.DROPFILE, file=path))
+    opened()
+    app.mode.render()
+    # Play a MIDI file still offers MIDI and PIG files - and a project chosen there all the same is edited
+    app.menu()
+    app.mode._do("play")
+    assert asked["filetypes"] is None
+    opened()
+    app.close()
+
+
 def test_nail_shrinks_to_the_tip_and_goes_as_the_finger_curls():
     # measured on the author's hand: the whole nail shows with the last phalanx
     # pointing down to ~45 deg, a short cap at the very end by ~60, none from ~75

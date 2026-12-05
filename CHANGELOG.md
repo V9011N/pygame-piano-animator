@@ -3,6 +3,27 @@
 Versions are vYY.MAJOR.MINOR from v26.1.0 (before that, the UTC date and time of the commit,
 v20YY.MM.DD.HHMM). Newest first.
 
+## v26.1.22 - The MIDI Editor
+- The fingering editor is now the MIDI Editor (main menu, E): a full piano-roll MIDI editor. Add, move, resize,
+  copy and delete notes; draw velocities, pedals and the tempo in lanes under the roll (tempo ramps, or the tempo
+  baked into the notes); open another MIDI file on top of the one you're editing or append it; impose a clean
+  "perfect source" on a played performance; save your work as a project (.miditool) and open it again later.
+  Export writes the MIDI file with its fingering and keeps everything else in it exactly as it was.
+- Fingering in the editor: set a note's hand and finger by right-clicking it, or finger note after note in
+  sequential mode; the planner suggests the rest (F shows it) and its suggestions can be applied. Fingering
+  profiles choose how scales, octaves, thirds and other figures are fingered, on top of the active pianist.
+- The keyboard and animated hands play under the roll, with your fingering and the suggestions, following the
+  cursor or the playhead; a small translucent arrow (or H) hides them and gives the roll the room. The editor
+  plays through your soundfont or the system's synth, with its own volume slider.
+- Projects open from the main menu's MIDI Editor button as well as MIDI files, and a project dropped on the
+  window (or chosen to play) opens in the editor; the Recent list reopens them too.
+- New fingering choices on each pianist's behaviour page: scales in thirds, chromatic thirds, sixths, octaves
+  always 1-4 (for large hands) and more trill patterns. The defaults finger as before.
+- The editor stays smooth with long performances and with files full of tempo changes: dragging notes, the
+  velocity line, pedals and the tempo, drawing notes, typing fingers, selecting everything and moving or stretching
+  it, undo and redo all keep up, opening a file no longer stalls its first frames, and the hands - worked out again
+  in the background after every edit - come back without a hitch.
+
 ## v26.1.21 - Fingertips on their keys, smooth playback
 - Every finger holding a key now has its fingertip on it: when a finger can't reach, the whole hand shifts to
   put it there, and what still can't be reached is noted in the log with its time in the MIDI file.

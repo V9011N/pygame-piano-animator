@@ -1191,7 +1191,7 @@ class MainMenu:
         if event.type == pygame.VIDEORESIZE:
             self.layout(event.size if hasattr(event, "size") else self.app.screen.get_size())
         elif event.type == pygame.DROPFILE:
-            self.app.choose_playback(event.file)
+            self.app.open_file(event.file)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 return False
@@ -1234,10 +1234,14 @@ class MainMenu:
         if action == "pianists":
             self.app.studio()
             return True
-        path = pick_file("Open MIDI file" if action == "play" else "Open MIDI file to edit",
-                         initialdir=self.app.last_dir)
+        if action == "edit":
+            from miditool.filedialogs import OPEN_TYPES       # (MIDI files and the editor's projects)
+            path = pick_file("Open a MIDI file or project to edit", initialdir=self.app.last_dir,
+                             filetypes=OPEN_TYPES)
+        else:
+            path = pick_file("Open MIDI file", initialdir=self.app.last_dir)
         if path:
-            (self.app.choose_playback if action == "play" else self.app.edit)(path)
+            (self.app.open_file if action == "play" else self.app.edit)(path)     # (a project: edited all the same)
         return True
 
     def update(self, dt):
@@ -1389,6 +1393,14 @@ class App:
                 return None, None
         return song, hands
 
+    def open_file(self, path):
+        """A file dropped on the window (or given to open): the MIDI Editor's project in the editor - it can't be
+        played - anything else played (choose_playback)."""
+        if is_project_file(path):
+            self.edit(path)
+        else:
+            self.choose_playback(path)
+
     def choose_playback(self, path_or_song, hands=None):
         """A MIDI file chosen to play: first how it should sound (audio_sync.PlaybackSetup)."""
         song, hands = self._load(path_or_song) if hands is None else (path_or_song, hands)
@@ -1427,8 +1439,8 @@ class App:
         gone = recent.missing(entry)
         if gone:
             recent.remove(entry)
-            kinds = {entry.get("midi"): "MIDI file", entry.get("audio"): "audio file",
-                     entry.get("soundfont"): "soundfont"}
+            kinds = {entry.get("midi"): "project" if is_project_file(entry.get("midi")) else "MIDI file",
+                     entry.get("audio"): "audio file", entry.get("soundfont"): "soundfont"}
             what = " and ".join(f"the {kinds.get(p, 'file')} {os.path.basename(p or '?')}" for p in gone)
             self.menu()
             self.mode.show_error("File not found",
@@ -1464,8 +1476,8 @@ class App:
         if result == TO_MENU:
             self.menu()
             return True
-        if isinstance(result, tuple) and result[0] == "open":      # another MIDI file to play
-            self.choose_playback(result[1])
+        if isinstance(result, tuple) and result[0] == "open":      # another file: to play, or a project to edit
+            self.open_file(result[1])
             return True
         return result
 
@@ -1681,7 +1693,7 @@ def main():
     if audio is not None:
         app.play(args.midi, audio=audio, speed=min(SPEED_MAX, max(SPEED_MIN, args.audio_speed)))
     elif args.midi:
-        (app.edit if args.edit else app.play)(args.midi)
+        (app.edit if args.edit or is_project_file(args.midi) else app.play)(args.midi)
 
     if args.screenshot:
         if hasattr(app.mode, "seek"):
@@ -1701,6 +1713,11 @@ def main():
 
     app.run()
     pygame.quit()
+
+
+def is_project_file(path):
+    """A MIDI Editor project (.miditool: miditool.project) - opened in the editor, never played."""
+    return isinstance(path, str) and path.lower().endswith(".miditool")
 
 
 def _no_console():

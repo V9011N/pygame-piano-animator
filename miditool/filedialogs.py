@@ -7,9 +7,9 @@ import pygame
 
 MIDI_TYPES = [("MIDI files", "*.mid *.midi *.kar *.rmi"), ("All files", "*.*")]
 PROJECT_EXT = ".miditool"
-PROJECT_TYPES = [("MIDI Tool project", "*" + PROJECT_EXT)]
+PROJECT_TYPES = [("MIDI Editor project", "*" + PROJECT_EXT)]
 OPEN_TYPES = [("MIDI files and projects", "*.mid *.midi *.kar *.rmi *" + PROJECT_EXT),
-              ("MIDI files", "*.mid *.midi *.kar *.rmi"), ("MIDI Tool projects", "*" + PROJECT_EXT),
+              ("MIDI files", "*.mid *.midi *.kar *.rmi"), ("MIDI Editor projects", "*" + PROJECT_EXT),
               ("All files", "*.*")]
 
 

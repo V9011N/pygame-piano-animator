@@ -33,12 +33,13 @@ editable by hand.
 - **MIDI Editor** (with fingering): a piano-roll MIDI editor above the keyboard and animated hands (a small
   arrow, or H, hides them). Add, move, resize and delete notes; edit velocities, pedals and tempo
   (ramps, bake) in lanes under the roll; open another file on top or append it; impose a clean
-  "perfect source" on a played file; save projects (.miditool). Right-click to set hand and finger,
-  finger note by note in **sequential mode** (number keys, or M K O ; ' / V D W A LShift), let the
-  planner suggest the rest (F shows it; fingering profiles choose how scales, octaves, thirds...
-  are fingered). Exports the MIDI file with the fingering embedded, everything else kept as it was.
+  "perfect source" on a played file; save projects (.miditool) and open them again from the main menu
+  (or drop one on the window). Right-click to set hand and finger, finger note by note in
+  **sequential mode** (number keys, or M K O ; ' / V D W A LShift), let the planner suggest the rest
+  (F shows it; fingering profiles choose how scales, octaves, thirds... are fingered). Exports the
+  MIDI file with the fingering embedded, everything else kept as it was.
 - **Recent**: the main menu lists the last five setups you opened - a MIDI file with its soundfont or
-  synced recording, or a file in the MIDI Editor - to open again in one click.
+  synced recording, or a file or project in the MIDI Editor - to open again in one click.
 - **Settings**: drag the keyboard higher or lower on the screen, choose realistic or equal keys,
   cap the frame rate (24-240 fps, or uncapped), choose a soundfont (.sf2 / .sf3) to play the notes
   with instead of the system's MIDI synth, choose the interface font (any installed font or a font
