@@ -504,6 +504,11 @@ fast removes about a third of them: most are leaps of a few tens of milliseconds
     a soundfont plays well below full scale).
   - Then (`_finish`, a thread) ffmpeg puts them together: the video copied, the sound to AAC 192k; the
     temporary files removed. A sound that fails to render: the video without it.
+  - The sound is made exactly as long as the frames (`sound_seconds` = frames / fps) and put together without
+    "-shortest" (v26.1.23.SNAPSHOT-02). With it, ffmpeg's threads (7.0 on; imageio-ffmpeg's is 9.0) ended the
+    file where the first stream happened to finish: with the sound and the video the same length, the AAC
+    sound's last frame sometimes won and the video lost its last two frames (3 exports in 25 on a busy machine,
+    the test's 316 frames of 318; the video before the mux always had all of them). Now 25 in 25 keep them.
 - While it runs the window shows the frame being rendered, dimmed, and a panel: progress (frames 0.86, sound
   0.10, putting together 0.04), what it's doing, the time left, Cancel (or Esc; quitting cancels too). Cancel
   kills ffmpeg, abandons the sound and removes the temporary files. Done or failed: a `Dialog` (the player now
@@ -541,6 +546,13 @@ fast removes about a third of them: most are leaps of a few tens of milliseconds
   `fonts` dict in place (every screen holds it) and re-lays out the mode. With another font's widths, buttons
   shorten text that doesn't fit with an ellipsis (`common.fit_text`), and the Settings rows shrink (to
   `ROW_H_MIN` 46) to keep the six-row panel above the window's centre.
+- NUL characters (v26.1.23.SNAPSHOT-02): pygame measures text with a NUL in it but won't draw it ("A null
+  character was found in the text", ValueError) - and many sequencers end a track's name with one ("Piano\0").
+  The MIDI Editor showed the name of a hovered note's track in its status line, so hovering a note of such a file
+  stopped the app. The editor's track names are now read for showing (`miditool.document.display_text`: each
+  control character a space, the spaces evened out), and the interface's fonts leave NULs out themselves
+  (`common.UIFont`, which `ui_font` makes - `FallbackFont` too - through `drawable`), so text from a file can't
+  stop a frame (only the SysFont fallback, used when the bundled files are missing, isn't one).
 - Characters a chosen font lacks (v26.1.19.SNAPSHOT-17): the interface's arrows (← → ↑ ↓ ↵), minus sign,
   ellipsis and the like drew as the font's "missing" box. A chosen font is a `common.FallbackFont` (a
   `pygame.font.Font` subclass) holding the bundled typeface at the same size: `render` and `size` split the text

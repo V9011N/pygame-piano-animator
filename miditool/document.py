@@ -271,6 +271,14 @@ def cc_payload(channel, number, value):
     return bytes([0xB0 | channel, number, max(0, min(127, int(value)))])
 
 
+def display_text(raw):
+    """Text from the file (a track's name) as it can be shown: read as latin-1, each control character - the NUL
+    many sequencers end a name with ("Piano\\0"), which pygame won't draw; a tab, a line break - a space, the
+    spaces evened out."""
+    text = raw.decode("latin-1") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    return " ".join("".join(c if c >= " " and not "\x7f" <= c <= "\x9f" else " " for c in text).split())
+
+
 def tempo_payload(bpm):
     us = max(1, min(0xFFFFFF, int(round(60e6 / bpm))))
     return bytes([smflib.META_TEMPO]) + us.to_bytes(3, "big")
@@ -709,7 +717,7 @@ class Document:
         def make():
             names = {}
             for e in self._sorted_events(lambda e: e.kind == META and e.payload[0] == smflib.META_TRACK_NAME):
-                names.setdefault(e.track, e.payload[1:].decode("latin-1", "replace").strip())
+                names.setdefault(e.track, display_text(e.payload[1:]))
             return names
         return self._cached("track_names", self.names_rev, make).get(ti) or f"Track {ti + 1}"
 

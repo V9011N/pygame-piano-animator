@@ -168,6 +168,7 @@ class VideoExport:
         self.speed = vis.speed
         self.seconds = (vis.end_time() - self.t0) / self.speed + VIDEO_TAIL_S
         self.frames = int(self.seconds * self.fps)
+        self.sound_seconds = self.frames / self.fps   # (the sound exactly as long as the frames: see _mux)
         self.done_frames = 0
         self.started = time.perf_counter()
         self.error = None
@@ -223,7 +224,7 @@ class VideoExport:
         vis = self.vis
         try:
             if vis.audio is not None:
-                samples, rate = recording_audio(vis.audio, self.t0, self.speed, self.seconds)
+                samples, rate = recording_audio(vis.audio, self.t0, self.speed, self.sound_seconds)
             else:
                 sf = getattr(vis.midi, "path", None)
                 sf = sf if sf and os.path.isfile(sf) else default_soundfont()
@@ -231,8 +232,8 @@ class VideoExport:
                     self.has_audio = False
                     self.audio_frac = 1.0
                     return
-                samples = render_notes_audio(vis.song, vis._performance(), self.speed, self.t0, self.seconds, sf,
-                                             vis.midi.volume, self._cancel,
+                samples = render_notes_audio(vis.song, vis._performance(), self.speed, self.t0, self.sound_seconds,
+                                             sf, vis.midi.volume, self._cancel,
                                              lambda f: setattr(self, "audio_frac", f))
                 rate = AUDIO_RATE
                 if samples is None:
@@ -249,12 +250,17 @@ class VideoExport:
         self.audio_frac = 1.0
 
     def _mux(self):
-        """Video and sound together into the chosen file (the video as it is, the sound to AAC)."""
+        """
+        Video and sound together into the chosen file (the video as it is, the sound to AAC). The sound is made
+        exactly as long as the frames (`sound_seconds`), so nothing is cut: with "-shortest", ffmpeg's threads
+        (7.0 on) ended the file wherever the first stream to finish happened to be - now and then a frame or two
+        of the video short, more often on a busy machine.
+        """
         try:
             if self.has_audio:
                 cmd = [self._exe, "-y", "-loglevel", "error", "-i", self._video_tmp, "-i", self._wav_tmp,
                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                       "-shortest", "-movflags", "+faststart", self.path]
+                       "-movflags", "+faststart", self.path]
                 p = _popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 err = p.communicate()[1].decode("utf-8", "replace").strip()
                 if p.returncode != 0:

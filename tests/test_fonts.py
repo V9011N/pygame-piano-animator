@@ -104,3 +104,16 @@ def test_a_chosen_font_borrows_the_characters_it_lacks(screen):
         assert isinstance(ui_font(17), common.FallbackFont)
     finally:
         set_font_choice(None)
+
+
+def test_text_with_a_nul_is_measured_and_drawn_without_it(screen):
+    """pygame refuses to draw a NUL (ValueError): the interface's fonts - the bundled one, a chosen one - leave it
+    out, so one in a file's text can't stop a frame."""
+    try:
+        for choice in (None, {"file": bundled(bold=True)}):
+            set_font_choice(choice)
+            font = ui_font(15)
+            img = font.render("Piano\x00", True, (255, 255, 255))
+            assert img.get_width() == font.size("Piano")[0] == font.size("Piano\x00")[0]
+    finally:
+        set_font_choice(None)
