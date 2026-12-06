@@ -1343,9 +1343,9 @@ changes.
       it and one other; none where the note's own voice goes on, as quickly, to the note it alternates with and
       back (a trill's lower note and then the main one after it are its written ending: the trill is played).
     - On the 22 scores below: of the 48 ornaments that reach `_ornaments` (the rest are on silent, hidden or grace
-      notes), 43 are written out already - in hidden voices (the Barcarolle, the Heroic Polonaise, the
+      notes), 44 are written out already - in hidden voices (the Barcarolle, the Heroic Polonaise, the
       Polonaise-Fantaisie, Mephisto) or in their own voice (Ballade No. 4's five, the marks on 32nds and triplet
-      16ths) - and 5 are played: Le festin d'Ésope's three left-hand trills (15-21 notes each; an inner voice moving
+      16ths) - and 4 are played: Le festin d'Ésope's three left-hand trills (15-21 notes each; an inner voice moving
       F-F#-G past the one in bar 52 doesn't stop it) and a short one in the Barcarolle (bar 20). No score has a
       turn or a mordent with a line through it; the Heroic Polonaise's 14 inverted mordents are on silenced notes.
   - Cue notes are played (MuseScore 2 and 3 write small notes as cue notes, and play them); a note at velocity 0
