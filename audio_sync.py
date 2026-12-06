@@ -26,6 +26,7 @@ from common import (ACCENT, BAR_BG, BG, PANEL, PANEL_EDGE, SPEED_MAX, TEXT, TEXT
 
 AUDIO_TYPES = [("Audio files", "*.wav *.ogg *.mp3 *.flac"), ("All files", "*.*")]
 PEAK_T = 0.005               # s, the waveform is kept as the loudest sample in each slice this long
+STREAM_PIECE = 0.25          # s of the recording in each piece queued for the mixer while it plays
 WAVE_H = 56                  # px, the waveform strip under the player's top bar
 WAVE_COLOR = (96, 150, 210)  # the recording's waveform
 WAVE_DIM = (62, 82, 108)     # ...where it lies outside the MIDI
@@ -34,6 +35,18 @@ WAVE_DIM = (62, 82, 108)     # ...where it lies outside the MIDI
 # under it crashes the whole program, with no Python error to show.
 MIXER_LOCK = threading.RLock()
 mixer_opened = 0             # how many times ensure_mixer has opened it
+_streams = []                # the recordings streaming to the mixer now (SyncAudio.play_from): {"on", "opened"}
+_quit_hooked = False
+
+
+def _stop_streams():
+    """pygame quitting (its registered quit functions run before the mixer closes): no stream touches it again."""
+    global _quit_hooked
+    with MIXER_LOCK:
+        for st in _streams:
+            st["on"] = False
+        _streams.clear()
+        _quit_hooked = False             # (pygame forgets its quit functions as it quits: registered again next time)
 
 
 def pick_audio_file(title="Choose the audio file to sync", initialdir=None):
@@ -123,20 +136,59 @@ def ensure_mixer(rate=None):
             pygame.mixer.init(frequency=rate, allowedchanges=0)
 
 
+FFMPEG_FORMATS = {-16: "s16le", 16: "u16le", 32: "f32le", -8: "s8", 8: "u8"}     # the mixer's sample sizes
+
+
+def decode_for_mixer(path, fmt):
+    """
+    The recording's samples as bytes in the mixer's format `fmt` (frequency, size, channels: pygame.mixer.get_init()),
+    decoded by imageio-ffmpeg's ffmpeg - any format it reads (MP3, FLAC, Ogg, Opus, M4A / AAC, WAV...), resampled
+    exactly to the mixer's rate, so the mixer needn't be reopened at the recording's own (the MIDI Editor's synced
+    recordings: decoded the same way as the sync was worked out). Safe in a worker thread (no pygame). Raises
+    ValueError when there's no sound to read.
+    """
+    import subprocess
+    from miditool.aligner import _NO_WINDOW, ffmpeg_exe
+    freq, size, channels = fmt
+    if size not in FFMPEG_FORMATS:
+        raise ValueError(f"the sound device's format ({size}-bit) can't be decoded to")
+    try:
+        proc = subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(path), "-vn", "-f", FFMPEG_FORMATS[size],
+                               "-ac", str(channels), "-ar", str(freq), "-"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    except OSError as exc:
+        raise ValueError(f"couldn't run ffmpeg ({exc})") from exc
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode(errors="replace").strip().splitlines()
+        raise ValueError("it has no sound that can be read" + (f" ({err[-1][-200:]})" if err else ""))
+    frame = abs(size) // 8 * channels
+    return proc.stdout[:len(proc.stdout) // frame * frame]
+
+
 class SyncAudio:
     """A decoded recording: its waveform, and playback from any point."""
 
-    def __init__(self, path):
-        ensure_mixer(native_rate(path))
+    def __init__(self, path, decoded=None):
+        """
+        `decoded`: (samples, (frequency, size, channels)) - the recording already decoded in the mixer's format
+        (decode_for_mixer: the MIDI Editor's); else pygame decodes it, the mixer opened at the recording's own rate.
+        """
         self.path = path
         self.name = os.path.basename(path)
-        self.sound = pygame.mixer.Sound(path)        # decoded to the mixer's format
-        self.length = self.sound.get_length()
-        freq, size, channels = pygame.mixer.get_init()
+        if decoded is None:
+            ensure_mixer(native_rate(path))
+            sound = pygame.mixer.Sound(path)         # decoded to the mixer's format
+            raw, fmt = sound.get_raw(), pygame.mixer.get_init()
+            del sound                                # (its samples are kept as `raw`: not twice)
+        else:
+            raw, fmt = decoded
+        freq, size, channels = fmt
+        self.format = (freq, size, channels)
         self.freq, self.channels = freq, channels
         self.sample_bytes = abs(size) // 8
         self.frame_bytes = self.sample_bytes * channels
-        self.raw = self.sound.get_raw()
+        self.raw = raw
+        self.length = len(raw) / self.frame_bytes / freq
         self.offset = 0.0
         self.channel = None
         self.peaks = self._peaks()
@@ -160,20 +212,66 @@ class SyncAudio:
 
     # ----- playback ------------------------------------------------------------
     def play_from(self, pos):
-        """Play from `pos` seconds into the recording (nothing past its end)."""
+        """
+        Play from `pos` seconds into the recording (nothing past its end) - streamed: a thread keeps a piece of
+        STREAM_PIECE seconds queued behind the one playing (a copy of the whole rest of a long recording, to play
+        in one go, held the frame up: 200 ms for half an hour).
+        """
         self.stop()
         if pos >= self.length:
             return
-        start = max(0, int(pos * self.freq)) * self.frame_bytes
-        clip = pygame.mixer.Sound(buffer=memoryview(self.raw)[start:])
-        self.channel = clip.play()
-        self._clip = clip                            # keep it alive while it plays
+        with MIXER_LOCK:
+            if pygame.mixer.get_init() != self.format:      # (reopened at another rate since: back to this one's)
+                ensure_mixer(self.freq)
+                if pygame.mixer.get_init() != self.format:
+                    return
+            self._at = max(0, int(pos * self.freq)) * self.frame_bytes
+            self.channel = self._piece().play()
+            if self.channel is None:
+                return
+            self.channel.queue(self._piece())
+            global _quit_hooked
+            if not _quit_hooked:
+                pygame.register_quit(_stop_streams)
+                _quit_hooked = True
+            stream = self._stream = {"on": True, "opened": mixer_opened}
+            _streams.append(stream)
+        threading.Thread(target=self._feed, args=(stream, self.channel), name="recording", daemon=True).start()
+
+    def _piece(self):
+        """The next STREAM_PIECE seconds as a Sound (the mixer's format); empty past the end."""
+        n = max(1, int(STREAM_PIECE * self.freq)) * self.frame_bytes
+        a = self._at
+        self._at = min(len(self.raw), a + n)
+        return pygame.mixer.Sound(buffer=memoryview(self.raw)[a:self._at] if self._at > a else bytes(self.frame_bytes))
+
+    def _feed(self, stream, channel):
+        import time
+        try:
+            while True:
+                with MIXER_LOCK:                          # (the mixer can't close or reopen under it meanwhile)
+                    if not stream["on"] or stream["opened"] != mixer_opened or not pygame.mixer.get_init():
+                        break
+                    if self._at >= len(self.raw):
+                        break                             # (all queued: it plays out on its own)
+                    if channel.get_queue() is None:
+                        channel.queue(self._piece())
+                time.sleep(0.02)
+        finally:
+            with MIXER_LOCK:
+                if stream in _streams:
+                    _streams.remove(stream)
 
     def stop(self):
-        if self.channel is not None:
-            self.channel.stop()
-            self.channel = None
-        self._clip = None
+        with MIXER_LOCK:
+            stream = getattr(self, "_stream", None)
+            if stream is not None:
+                stream["on"] = False
+                self._stream = None
+            if self.channel is not None:
+                if pygame.mixer.get_init():
+                    self.channel.stop()
+                self.channel = None
 
     # ----- the waveform strip -----------------------------------------------------
     def strip(self, w, h, t0, t1, speed, cover):

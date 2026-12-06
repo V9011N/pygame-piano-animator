@@ -647,8 +647,16 @@ menu (kept as `"keys"` in `pianists/settings.json`, read with `pianist.app_setti
 - `SyncAudio` decodes the whole file with `pygame.mixer.Sound` (WAV / OGG / MP3 / FLAC, to the mixer's
   format) and keeps `peaks`: the loudest sample in each `PEAK_T` 5 ms slice (numpy, which pretty_midi
   already needs). `play_from(pos)` plays a `Sound` made over a memoryview of the raw samples from that
-  point (no seeking API needed, any format). That copies the rest of the samples: 3.5 ms near the end of a
-  9-minute 48 kHz recording, 70 ms from its start (380 ms the first time).
+  point (no seeking API needed, any format). That copied the rest of the samples: 3.5 ms near the end of a
+  9-minute 48 kHz recording, 70 ms from its start (380 ms the first time), 200 ms from the start of a
+  37-minute one. Since v26.1.23.SNAPSHOT-01 it streams instead: a thread keeps a `STREAM_PIECE` 0.25 s piece
+  queued behind the one playing (gapless, as the soundfont's `MixerStream` is), under `MIXER_LOCK`; pygame
+  quitting stops the streams first (`_stop_streams`, a `pygame.register_quit` hook - registered again after
+  each quit: pygame forgets them), a reopened mixer ends them (`mixer_opened`). Only the Sound's samples are
+  kept (`raw`), not the Sound as well.
+- The MIDI Editor's recordings (below) are decoded by ffmpeg instead (`decode_for_mixer`: any format it reads,
+  resampled exactly to the mixer's rate - no reopening at the recording's own) and handed over decoded,
+  `SyncAudio(path, (samples, format))`.
 - Decoded at its own rate (v26.1.9). `pygame.mixer.Sound` converts to the mixer's rate, and SDL's conversion
   loses time: a 48 kHz MP3 (Chopin's Ballade No. 1, 522.46 s per its LAME header) decoded at the default
   44.1 kHz came out 521.79 s, 0.13% short, so the recording ran steadily ahead of the notes - its final chord
@@ -907,8 +915,9 @@ editor (which it replaces: the old `editor.py` is gone), brought in as the `midi
   pedals with the right hand). Projects (`.miditool`): the exported MIDI plus the editor's state - opened from the
   editor's Open, the main menu's MIDI Editor, a drop on the window or Recent ("MIDI Editor · project").
 - Layout, top to bottom: top bar (Open MIDI… - new, on top, append -, Save Project…, Export MIDI, undo / redo,
-  select left / right of the cursor, Draw, Snap, Fingering…, Impose…, Menu; the volume - `common.VolumeSlider`,
-  Hand-thesia's synth -, play and the time); status line (messages, the hovered note, channel chips); ruler;
+  select left / right of the cursor, Draw, Snap, Fingering…, Impose…, Sync…, Menu; the volume -
+  `common.VolumeSlider`, Hand-thesia's synth -, play and the time); status line (messages, the hovered note,
+  channel chips); with a synced recording its bar; ruler; with a synced recording its waveform strip (below);
   roll (a key gutter on the left, scroll bars) with the velocity / pedal / tempo lanes under it (a dragged
   divider); then the felt, keyboard and hands (`HandsPanel`).
 - Fingering: a note's own fingering is a solid tag; the planner's suggestion for the rest a hollow one
@@ -1175,6 +1184,87 @@ mouse event (`Editor._drag_resize`: 17 s in 153 slow frames).
   (379 -> 47 -> 14.) Left: Up, undo or a resize step with every note of the largest files selected, 51-77 ms with
   the check's own timing (~20-30% of it) - and one frame of 148 ms (the pedal lane drawn, nothing changed in it:
   not there again in three runs of that file; a busy machine's pause).
+
+## Syncing to a recording (miditool/aligner.py, recording.py, syncview.py, v26.1.23.SNAPSHOT-01)
+The Sheet Music Animator's way of fitting a score's timing to a real recording, ported to the editor: Sync… (top
+bar) chooses an audio file of the same music, works out the sync in a worker, and reviews it before anything
+changes.
+- The aligner (`aligner.py`, the reference's `analysis.py`; the job `sync_job`): ffmpeg (imageio-ffmpeg's)
+  decodes the file to mono 22,050 Hz; the music's stretch of it is found (`_active_range`: runs of tonal or loud
+  frames - applause, a hall's noise and silence before and after left out). Every pitched note (not channel 10)
+  over the whole piece: their features (each semitone's partials and ring, and what just started) against the
+  recording's (each semitone's loudness and how much of it is new), DTW coarse at 10 frames a second over the
+  whole, fine at 50 within 1.5 s of it (open end; the final chord free to ring on, or to come after a pause:
+  aligned again up to it if that fits better). Each onset is then snapped to an attack of its own pitches
+  (`_refine`: per-pitch flux peaks around the estimate, a Viterbi keeping their order and spacing, scale runs
+  re-timed as one curve). The reference's rolled chords are one event; a performance's MIDI has chords played a
+  few hundredths apart everywhere, so those are one too (`chord_rolls`: onsets 35 ms or less apart, the whole
+  no wider than 100 ms). Confidence per onset from four kinds of evidence (attack 0.40, match 0.35, steady
+  0.15, snap 0.10); overall `1 - 0.4 * mean doubt - 1.2 * share lost (< 0.4)`, times `clip((mean - 0.3) / 0.45)`.
+  Also the recording's attacks (broadband onset peaks), for snapping.
+- Changed from the reference:
+  - Onsets made strictly increasing by lifting only one that isn't after the one before - the reference added
+    10 us times the onset's index to all of them: a ramp of 0.2 s by a 35-minute performance's 22,500th onset,
+    the whole fit drifting 100 ppm late (seen as a steadily growing error, not a rate in the audio).
+  - `ATTACK_LAG` 15 ms added to the onsets and attacks: the 10 ms frames of a centred 93 ms window see an
+    attack's rise before it's heard - on synthetic recordings the raw onsets were 12-20 ms early (soft and
+    hammer-like attacks alike, the same through a whole piece; less in dense music).
+  - Long recordings: the coarse DTW's whole matrix grows with the product of the lengths (3.3 GB and 70 s for 35
+    minutes); past `COARSE_CELLS` (40M cells: two 10-minute pieces) frames pooled k at a time are matched first
+    (`_coarse_path`), then the coarse stage searches 8 s either side of that path. The refinement's spectra are
+    made a block of frames at a time, once (the reference made them for each of its three passes), only up to the
+    bins the piece's pitches need (third harmonics), kept as float16, with the two broadband sums it needs kept
+    apart (`bf`, `broad`); the spectrum's level (a percentile) from a subsample of frames.
+  - A 35-minute MAESTRO performance (23,835 notes; a synthetic recording of it): 70 s -> 45 s, peak memory
+    +2.1 GB -> +0.43 GB, median onset error 114 ms (the ramp) -> 0 ms (p95 33 ms), 98.9% confidence. A 9-minute
+    piece: 6 s, about +570 MB.
+- Measured on synthetic recordings (an additive synth: `tests/sync_support.py`): the same music 100% (onsets a
+  few ms off); other music 18-20%; noise 0%; a recording that skipped 4 s of a 20 s piece 64% (rejected), 2 s of
+  32 s 87% - the skipped stretch's onsets about 0.28 sure, the rest 1.0.
+- Below `REJECT_BELOW` 65%: "Not similar enough", with its percentage; nothing is changed or kept. Otherwise
+  "Sync complete" in the reference's words - "Audio synced with xx% confidence!", then few (over 95%), some
+  (85-95%) or many (under 85%) adjustments to make - and the review opens.
+- The review (`recording.SyncSession`, `syncview.SyncMixin`): the sync bar above the ruler (the recording, its
+  percentage and verdict, how Apply will re-time it - Tempo map / Move notes -, ◀ ▶, Heat map, Recording, Apply,
+  Close), and the waveform strip (`WAVE_H` 56 px) between the ruler and the notes; click or drag it to move the
+  cursor. Each column's tick is mapped to the recording's seconds (`rec_at`: through the alignment while
+  reviewed - the onsets by their first tick, interpolated in the document's seconds, shifted before the first
+  and after the last; `offset + seconds` once applied). Behind the waveform the heat map: the reference's
+  `heat_color` (hue (c - 0.45) / 0.5 of the way to 118 degrees) at 55% over the strip, from 0.5 s before the first
+  onset to 2 s after the last; the waveform is each column's loudest 5 ms slice (`SyncAudio.peaks`,
+  `np.maximum.reduceat`), one polygon per stretch inside the recording. Made again when the view, the timing or
+  the state changes (`_wave_key`): about 1 ms a frame while playing (35-minute performance, hands shown: median
+  frame 17.6 ms with the strip, 16.5 without).
+- Apply, one undo step ("Sync to <name>"): `rewrite_tempo` - a tempo event at every onset, and one for the
+  lead-in bringing the first onset to where the recording has it (tempos kept within 960 .. 3.6 BPM, a file's
+  slowest; the rest of the lead-in goes into `offset`), what rounding leaves carried into the next (every onset
+  within 0.001 ms); every tempo event and ramp up to the last onset replaced, those after it kept. Or
+  `move_to_recording` - every note, pedal and other event (not the tempo map or time signatures, not tick 0) to
+  the tick heard where the recording has it, in proportion between onsets, shifted before the first and after the
+  last, as `tempo.bake(keep_timing)` moves them; its retime maps go into the step for the cursor and view. On the
+  35-minute performance: the tempo map 75 ms (20,439 tempo events), moving 0.4 s; undo 21 / 98 ms.
+- The record (`Document.recording` = (session, way, offset), set by `Document.set_recording` inside the step,
+  `Edit.recording` (before, after)): undo takes the sync back to the review, redo applies it again; Remove (once
+  applied) is a step too. After an undo or redo the editor shows the session the document's record names
+  (`Editor._sync_follow`); a new Sync… over an applied one lets it go first (a step), so there is one at most.
+- Playback (`Player.start(..., sync=)`): the recording is heard, the synth silent, and the song is where the
+  recording is - `tick_at` the recording's time since it started, on the wall clock, as the player's synced
+  recordings - through the alignment in review (to judge the sync before applying it), by the document's seconds
+  once applied. While the hands' exact pose is waited for (`update(..., held=True)`) the recording stops and starts
+  again from there. The Recording button switches to the synth. The sound is decoded for the mixer by ffmpeg in a
+  thread (`audio_sync.decode_for_mixer` - the aligner's decoder, so the two agree; the strip says "Loading the
+  recording…" meanwhile).
+- Snapping (the reference's roll): a dragged note's start (or left edge) goes to an attack of the recording within
+  `SNAP_PX` 8 px, else to the grid (Alt: neither); the attack is marked while dragging. The hovered note's status
+  line says where the recording has it and how sure the sync is there.
+- ◀ ▶: the runs of onsets under `UNSURE` 60%, the cursor and view brought to each.
+- Player (once applied): the synced MIDI written to a temporary file and loaded as the player loads any
+  (`App._load`), the recording's offset set, `App.play(..., speed=1.0)`. The player's `back_to` is the editor:
+  Esc comes back to it as it was (its worker jobs carried on: `EditorMode._to_player`, `resume`); closing the
+  window or dropping a file in the player goes to the editor first, which asks about unsaved changes.
+- Projects: "recording" = `SyncSession.to_json` (the path, the onsets' ticks, seconds and confidence, the attacks,
+  the way chosen, the heat map and recording-or-synth choices, applied (way, offset) or not). Reopened applied or
+  in review; a missing file: "Recording not found" (the sync and heat map kept; Locate… in the bar finds it).
 
 ## Pianists (pianist.py, hand_editor.py) - added 2026-09-26
 - `Pianist` fields: name, color, anatomy (19 bone ids: mc1-5, pp1-5, mp2-5, dp1-5; in model units, about 1.088 cm each) and behavior.

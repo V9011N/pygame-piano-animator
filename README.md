@@ -33,8 +33,10 @@ editable by hand.
 - **MIDI Editor** (with fingering): a piano-roll MIDI editor above the keyboard and animated hands (a small
   arrow, or H, hides them). Add, move, resize and delete notes; edit velocities, pedals and tempo
   (ramps, bake) in lanes under the roll; open another file on top or append it; impose a clean
-  "perfect source" on a played file; save projects (.miditool) and open them again from the main menu
-  (or drop one on the window). Right-click to set hand and finger, finger note by note in
+  "perfect source" on a played file; **sync to a recording** of the same music - its waveform above the
+  notes, coloured by how sure the sync is, then the tempo map rewritten (or the notes moved) to follow it,
+  the recording playing in time with the notes and hands; save projects (.miditool) and open them again from
+  the main menu (or drop one on the window). Right-click to set hand and finger, finger note by note in
   **sequential mode** (number keys, or M K O ; ' / V D W A LShift), let the planner suggest the rest
   (F shows it; fingering profiles choose how scales, octaves, thirds... are fingered). Exports the
   MIDI file with the fingering embedded, everything else kept as it was.

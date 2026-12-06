@@ -3,9 +3,11 @@ project.py - Project files (.miditool): the document and how you were working on
 
 A project holds the MIDI file exactly as Export would write it (so every
 note's fingering is in it, the same way), plus what isn't MIDI: the view, the
-cursor, the grid, hidden channels, the selection - and an imposed perfect
+cursor, the grid, hidden channels, the selection - an imposed perfect
 source (its file, embedded) with the edits you declined, so the comparison
-reopens as you left it. JSON, written atomically.
+reopens as you left it - and a synced recording (its path, the sync and its
+confidence, applied or in review, and whether it or the synth plays:
+recording.SyncSession.to_json). JSON, written atomically.
 """
 from __future__ import annotations
 
@@ -49,6 +51,7 @@ def save(path, editor):
         "pedal_cc": editor.pedal_cc,
         "selection": sorted(pos[i] for i in editor.selection if i in pos),
         "impose": None,
+        "recording": editor.sync.to_json(doc) if getattr(editor, "sync", None) is not None else None,
     }
     s = editor.impose
     if s is not None:

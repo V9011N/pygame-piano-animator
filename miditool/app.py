@@ -5,20 +5,24 @@ top bar, the status line, files, and the keyboard and hands under the roll.
 EditorMode is one of Hand-thesia's modes (main.App runs it: handle_event,
 update, render, idle, leave): the MIDI Tool's piano roll (editor.py) with
 Hand-thesia's keyboard and animated hands below it (hands_panel.py), playing
-through Hand-thesia's synth (playback.HostOut). Long work - fingering plans,
-impose's comparison - runs in worker processes (jobs.py), shared by every
-visit to the editor and stopped when the app closes.
+through Hand-thesia's synth (playback.HostOut) - or a recording synced to it
+(Sync…: recording.py, syncview.py). Long work - fingering plans, impose's
+comparison, a recording's sync - runs in worker processes (jobs.py), shared by
+every visit to the editor and stopped when the app closes.
 """
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 import pygame
 
+from . import aligner
 from . import combine
 from . import impose as imp
 from . import project
+from . import recording as rc
 from .profiles import ProfileStore
 from .profiles_ui import ProfileWindow
 from . import theme as th
@@ -34,6 +38,8 @@ from .widgets import (Button, ContextMenu, Dialog, MenuItem, PromptDialog, draw_
                       icon_play, icon_redo, icon_select_left, icon_select_right, icon_undo)
 
 MESSAGE_T = 6.0
+AUDIO_TYPES = [("Audio files", "*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.wma *.aif *.aiff"),
+               ("All files", "*.*")]
 TOOLTIP_DELAY = 0.55
 TO_MENU = "menu"                 # (main.TO_MENU: back to the main menu)
 PIANIST_CHECK_T = 1.0            # s between looks at whether the active pianist changed (profiles.follow_pianist)
@@ -79,6 +85,8 @@ class EditorMode:
         self._hover_btn = (None, 0.0)
         self._exit = None                # TO_MENU once leaving is settled (to_menu)
         self._pianist_check = 0.0
+        self._recording_load = None      # (session, thread, result) while a synced recording's sound is decoded
+        self._to_player = False          # gone to the player (play_with_recording): back here after
         self.last_export = None
         self.last_dir = host.last_dir
         from common import VolumeSlider
@@ -126,6 +134,8 @@ class EditorMode:
                                        "(F shows the fingering on the notes)", toggle=True),
             B("Impose…", "impose", "Impose a perfect source: compare it with this file, then remove the extra "
                                    "notes and add the missing ones"),
+            B("Sync…", "sync", "Sync to a recording of this music: its waveform above the notes, coloured by how "
+                               "sure the sync is - then fit the timing to it"),
             None,
             B("Menu", "menu", "Back to the main menu (Esc with nothing selected)"),
         ]
@@ -159,7 +169,7 @@ class EditorMode:
                 b.label = getattr(b, "full_label", b.label)
                 b.full_label = b.label
         short = {"open": "Open…", "save": "Save…", "export": "Export", "fingering": "Fingers", "impose": "Impose…",
-                 "menu": "Menu"}
+                 "sync": "Sync…", "menu": "Menu"}
         for stage in range(3):
             if stage >= 1:
                 for b in self.buttons:
@@ -233,11 +243,13 @@ class EditorMode:
             self.on_job(kind, token, result, error)
         ed = self.editor
         ed.update(dt)
+        self._recording_loaded()
         playing = self.player.playing
-        # after a jump the song waits for the hands' exact pose (hands.hands_waiting)
-        if self.panel.hold(self.hands_time(), self.scrubbing(), playing):
+        # after a jump the song waits for the hands' exact pose (hands.hands_waiting) - a recording with it
+        held = self.panel.hold(self.hands_time(), self.scrubbing(), playing)
+        if held:
             dt = 0.0
-        if not self.player.update(dt, ed.doc) and not self.player.playing and playing:
+        if not self.player.update(dt, ed.doc, held=held) and not self.player.playing and playing:
             ed.cursor = self.player.tick_position(ed.doc)
         if self.window is not None:
             self.window.update(dt)
@@ -254,8 +266,20 @@ class EditorMode:
     def leave(self):
         self.player.stop()
         self.out.silence()                      # (with the pedal down, notes would ring on)
-        for kind in ("fingering", "replan", "impose", "hands"):
+        if self._to_player:                     # (the player, then back here: the work goes on meanwhile)
+            return
+        for kind in ("fingering", "replan", "impose", "hands", "sync"):
             self.jobs.cancel(kind)
+
+    def resume(self):
+        """Back from the player (play_with_recording), as it was left."""
+        self._to_player = False
+        self.screen = self.host.screen
+        th.set_scale(1.0)
+        pygame.key.set_repeat(380, 32)
+        self.layout()
+        self.panel._pose_state.pop("t", None)          # (the hands' exact pose again first)
+        self._title = None
 
     def seek(self, t):
         """The cursor to song time t (s), brought into view (main.py's --screenshot --at)."""
@@ -434,6 +458,8 @@ class EditorMode:
         elif action == "fingering":
             ed.cancel_tempo_edit()
             self.window = ProfileWindow(self)
+        elif action == "sync":
+            self.sync_button()
         elif action == "impose":
             if ed.impose is not None:
                 self.say("A perfect source is already imposed - close the comparison first (Close, in its bar)")
@@ -468,10 +494,26 @@ class EditorMode:
             self.player.stop()
             ed.cursor = int(round(self.player.tick_position(ed.doc)))
         else:
-            if not self.player.start(ed.doc, ed.cursor):
+            if not self.start_playing(ed.cursor):
                 self.say(f"Can't play: {self.out.error or 'no MIDI output'}")
                 return
-            self.panel._pose_state.pop("t", None)          # (a jump: the hands' exact pose first)
+            ed.follow = True
+
+    def start_playing(self, tick):
+        """Play from `tick`: the synced recording if there's one and it's chosen (its sound loaded), else the synth."""
+        s = self.editor.sync
+        use = s if s is not None and s.use_recording and s.audio is not None else None
+        if not self.player.start(self.editor.doc, tick, sync=use):
+            return False
+        self.panel._pose_state.pop("t", None)              # (a jump: the hands' exact pose first)
+        return True
+
+    def restart_playing(self):
+        """Playing on from where it is, with what's chosen now (the recording or the synth)."""
+        ed = self.editor
+        tick = int(round(self.player.tick_position(ed.doc)))
+        self.player.stop()
+        if self.start_playing(tick):
             ed.follow = True
 
     # ----- dialogs ----------------------------------------------------------------------
@@ -579,6 +621,9 @@ class EditorMode:
         ed.selection = {order[i] for i in s.get("selection", []) if 0 <= i < len(order)}
         if s.get("show_fingering") and not ed.show_fingering:
             ed.toggle_fingering()
+        rec_s = s.get("recording")
+        if rec_s:
+            self._restore_recording(rec_s)
         imp_s = s.get("impose")
         if imp_s:
             import base64
@@ -791,9 +836,195 @@ class EditorMode:
         self.jobs.request("impose", imp.analyze_job, lambda: (perfect, human, human_ids), token=token)
         self.busy = {"kind": "impose", "text": f"Comparing with {name}…", "t0": time.perf_counter()}
 
+    # ----- a recording synced to the document (recording.py, syncview.py) ---------------------------------
+    def sync_button(self):
+        ed = self.editor
+        s = ed.sync
+        if not ed.doc.notes:
+            self.say("Open the MIDI file first, then sync it to a recording of the same music")
+        elif s is not None and not s.applied(ed.doc):
+            self.say(f"{s.name} is being reviewed - Apply or Close it first (in its bar)")
+        elif s is not None:
+            def chosen(c):
+                if c != "replace":
+                    return
+                path = open_file("Choose a recording of this music to sync to", self._start_dir(), AUDIO_TYPES)
+                if path:
+                    ed.remove_recording()
+                    self.start_sync(path)
+            self.ask("Sync to another recording", f"The notes follow {s.name} now. Sync them to another recording? "
+                     f"{s.name} is let go of (Ctrl+Z brings it back); the notes keep their timing until the new one "
+                     "is applied.", [("Choose…", "replace"), ("Cancel", "cancel")], chosen, default="replace")
+        else:
+            self.sync_dialog()
+        return True
+
+    def sync_dialog(self):
+        path = open_file("Choose a recording of this music to sync to", self._start_dir(), AUDIO_TYPES)
+        if path:
+            self.start_sync(path)
+        return True
+
+    def start_sync(self, path):
+        """Fit the document's notes (all but the drums') to the recording at `path`, in a worker (aligner.sync_job)."""
+        doc = self.editor.doc
+        cols = doc.planner_columns()
+        ix = doc.index()
+        cols = {"pitch": cols["pitch"], "start": cols["start"], "end": cols["end"],
+                "tick": ix.start[ix.channel != imp.DRUM_CHANNEL]}
+        if len(cols["pitch"]) < aligner.MIN_NOTES:
+            self.ask("Not enough notes", "The MIDI needs some notes to be synced to a recording.", [("OK", "ok")],
+                     lambda c: None)
+            return
+        name = os.path.basename(path)
+        token = {"path": path, "rev": (doc.serial, doc.notes_rev, doc.timing_rev)}
+        self.jobs.request("sync", aligner.sync_job, lambda: (path, cols), token=token)
+        self.busy = {"kind": "sync", "text": f"Listening to {name}…", "t0": time.perf_counter()}
+
+    def _on_sync(self, token, result, error):
+        self.busy = None
+        ed = self.editor
+        doc = ed.doc
+        name = os.path.basename(token["path"])
+        if error is not None:
+            self.ask("Couldn't sync to the recording", f"{name}: {error}.", [("OK", "ok")], lambda c: None)
+            return
+        if token["rev"] != (doc.serial, doc.notes_rev, doc.timing_rev):
+            self.say("The notes changed while the recording was listened to - Sync… again")
+            return
+        pct = int(round(result["overall"] * 100))
+        if result["overall"] < aligner.REJECT_BELOW:
+            self.ask("Not similar enough",
+                     f"{name} doesn't sound like {doc.title} (only {pct}% confidence - a sync needs "
+                     f"{int(round(aligner.REJECT_BELOW * 100))}%). It may be other music, or another version of it; "
+                     "syncing to it would scramble the timing, so nothing was changed.", [("OK", "ok")],
+                     lambda c: None)
+            return
+        self.last_dir = os.path.dirname(os.path.abspath(token["path"]))
+        session = rc.SyncSession(token["path"], result)
+        if doc.division & 0x8000:
+            session.way = rc.MOVE                       # (frames, not beats: no tempo map to rewrite)
+        ed.open_sync(session)
+        self.recording_shown(session)
+        self.ask("Sync complete", f"Audio synced with {pct}% confidence! {session.verdict}.\n\nThe recording's "
+                 "waveform is above the notes now, coloured by how sure the sync is of itself: green where it is, "
+                 "red where it isn't (◀ ▶ go through those stretches). Nothing has changed yet: choose how to apply "
+                 "it - rewrite the tempo map, so every note keeps its bar and beat, or move the notes to where "
+                 "they're played - then Apply.", [("OK", "ok")], lambda c: None)
+
+    def recording_shown(self, session):
+        """A recording shown in the editor: its sound loaded for playback (in a thread: a long one takes seconds)."""
+        if session.audio is not None or session.missing or (self._recording_load and self._recording_load[0] is session):
+            return
+        if not os.path.isfile(session.path):
+            session.missing = True
+            return
+        from audio_sync import MIXER_LOCK, SyncAudio, decode_for_mixer, ensure_mixer
+        try:
+            with MIXER_LOCK:
+                ensure_mixer()                          # (here, not in the thread)
+                fmt = pygame.mixer.get_init()
+        except pygame.error as exc:
+            self.say(f"No sound device for the recording ({exc}) - the synth plays instead")
+            return
+        got = {}
+
+        def work():
+            try:
+                got["audio"] = SyncAudio(session.path, (decode_for_mixer(session.path, fmt), fmt))
+            except Exception as exc:                    # (reported in the editor's frame: _recording_loaded)
+                got["error"] = exc
+        th_ = threading.Thread(target=work, daemon=True)
+        th_.start()
+        self._recording_load = (session, th_, got)
+
+    def _recording_loaded(self):
+        """The recording's sound, once its thread has decoded it."""
+        load = self._recording_load
+        if load is None or load[1].is_alive():
+            return
+        self._recording_load = None
+        session, _, got = load
+        if "audio" in got:
+            session.audio = got["audio"]
+            self.editor._wave_cache = None
+        else:
+            self.say(f"Couldn't load the sound of {session.name}: {got.get('error')} - the synth plays instead")
+
+    def wait_for_recording(self, timeout=60.0):
+        """Until the shown recording's sound is loaded (the tests, a screenshot)."""
+        t0 = time.perf_counter()
+        while self._recording_load is not None and time.perf_counter() - t0 < timeout:
+            self._recording_load[1].join(0.05)
+            self._recording_loaded()
+
+    def _restore_recording(self, obj):
+        """A project's synced recording: shown again (applied or in review); a missing file is said."""
+        ed = self.editor
+        session, applied = rc.SyncSession.from_json(obj)
+        if applied is not None:
+            ed.doc.recording = (session, *applied)          # (as the project left it: not a step to undo)
+        ed.open_sync(session)
+        if os.path.isfile(session.path):
+            self.recording_shown(session)
+        else:
+            session.missing = True
+            self.ask("Recording not found",
+                     f"The project's recording, {session.name}, wasn't found at {session.path}. Its sync and heat map "
+                     "are kept, but it can't be heard or seen - Locate… (in its bar) finds the file.",
+                     [("OK", "ok")], lambda c: None)
+
+    def locate_recording(self):
+        s = self.editor.sync
+        if s is None:
+            return
+        path = open_file(f"Where is {s.name}?", self._start_dir(), AUDIO_TYPES)
+        if not path:
+            return
+        s.path, s.name, s.missing = path, os.path.basename(path), False
+        self.recording_shown(s)
+        self.say(f"Found: {s.name} - save the project to keep it")
+
+    def play_with_recording(self):
+        """The player on the synced MIDI, the recording lined up with it (100%) - and back here after."""
+        ed = self.editor
+        s = ed.sync
+        doc = ed.doc
+        if s is None or s.audio is None or not s.applied(doc):
+            self.say("Apply the sync first: the player plays the MIDI as the recording has it")
+            return
+        import tempfile
+        self.player.stop()
+        data, _ = doc.to_bytes()
+        folder = tempfile.mkdtemp(prefix="hand-thesia-")
+        path = os.path.join(folder, "synced.mid")
+        try:
+            with open(path, "wb") as fh:
+                fh.write(data)
+            song, hands = self.host._load(path)
+        finally:
+            try:
+                os.remove(path)
+                os.rmdir(folder)
+            except OSError:
+                pass
+        if song is None:
+            self.say("Couldn't open the synced MIDI in the player")
+            return
+        song.title, song.path = doc.title, None          # (not a file of its own: kept out of the Recent list)
+        s.audio.offset = s.offset(doc)
+        self._to_player = True
+        self.host.play(song, audio=s.audio, speed=1.0, hands=hands)
+        if self.host.mode is self:                       # (it didn't open)
+            self._to_player = False
+        else:
+            self.host.mode.back_to = self                # (main.App.handle_event: Esc comes back here)
+
     def on_job(self, kind, token, result, error):
         ed = self.editor
-        if kind == "fingering":
+        if kind == "sync":
+            self._on_sync(token, result, error)
+        elif kind == "fingering":
             ed.on_fingering(token, result, error)
         elif kind == "hands":
             self.panel.on_built(token, result, error)
@@ -881,6 +1112,8 @@ class EditorMode:
                 b.enabled = bool(ed.doc.redo_stack)
             elif b.action == "impose":
                 b.active = ed.impose is not None
+            elif b.action == "sync":
+                b.active = ed.sync is not None
             b.draw(s, self.fonts, mouse, pressed)
         if self.volume.rect.w:
             self.volume.value = self.host.midi.volume
@@ -919,12 +1152,16 @@ class EditorMode:
                 h, f, g = ed.sugg[n.id]
                 fing = f"   ·   suggested {h}{f if f else ('g' if g else '?')}"
             st = ""
+            if ed.sync is not None:                     # where the recording has it, and how sure the sync is
+                rec = ed.sync.rec_of(doc, n.start)
+                c = ed.sync.conf_at([rec])[0]
+                st += f"   ·   recording {fmt_time(max(0.0, rec))}" + ("" if c != c else f" ({c:.0%} sure)")
             if ed.impose is not None:
                 code = ed.impose.status_of.get(n.id)
                 st = {imp.MATCHED: "   ·   matched", imp.DISPLACED: "   ·   off its place (left alone)",
                       imp.REMOVE: "   ·   not in the source: " + ("kept" if n.id in ed.impose.keep else "to remove"),
                       imp.UNTRUSTED: "   ·   not edited (unsure alignment)",
-                      imp.OUTSIDE: "   ·   outside the aligned stretches"}.get(code, "")
+                      imp.OUTSIDE: "   ·   outside the aligned stretches"}.get(code, "") + st
             return (f"{note_name(n.pitch)}   ·   channel {n.channel + 1}   ·   {doc.track_name(n.track)}   ·   "
                     f"bar {bar}.{beat} ({fmt_time(tm.sec(n.start))})   ·   {dur:.3f} s   ·   velocity {n.velocity}"
                     + fing + st), TEXT

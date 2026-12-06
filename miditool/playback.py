@@ -1,15 +1,22 @@
 """
-playback.py - Playing the document through the system's MIDI synth.
+playback.py - Playing the document through the system's MIDI synth - or a recording synced to it.
 
 HostOut plays through Hand-thesia's synth (the system's, or a chosen
 soundfont). Player turns the document into a
 timeline in seconds (its tempo map) and sends what falls in each frame;
 starting from any point it first sends each channel's programs and controller
 values in force there (the pedals too), so it sounds as it would have.
+
+With a synced recording (recording.SyncSession, its sound loaded) the recording
+is heard instead and the playhead follows it: the song is where the recording
+is (SyncSession.tick_at - through the alignment while it's reviewed, the
+document's own seconds once it's applied), on the wall clock, as the player's
+synced recordings are (main.Visualizer). The synth is silent meanwhile.
 """
 from __future__ import annotations
 
 import bisect
+import time
 
 import numpy as np
 
@@ -90,6 +97,10 @@ class Player:
         self.sounding = set()           # (channel, pitch) we started
         self.previews = []              # [(release time on the perf clock, channel, pitch)]
         self.clock = 0.0                # seconds since start (for previews)
+        self.sync = None                # the synced recording heard while playing (recording.SyncSession), or None
+        self._anchor = None             # (seconds into the recording, wall time) its clock runs from
+        self._pending = False           # the song's lead-in comes before the recording starts
+        self._paused = False            # stopped while the song waits for the hands (update's `held`)
 
     # ----- the timeline ---------------------------------------------------------
     def _schedule(self, doc):
@@ -110,9 +121,6 @@ class Player:
         msgs = [(r[2], r[3], r[4]) for r in rows]
         self._sched = (doc.version, times, msgs)
         return self._sched
-
-    def end_seconds(self, doc):
-        return doc.tempo_map().sec(doc.end_tick()) + END_PAD_S
 
     def _chase(self, doc, tick):
         """Programs, controllers and pitch bends in force at `tick`, sent to every channel that uses them."""
@@ -136,33 +144,90 @@ class Player:
             self.out.short(*state[key])
 
     # ----- transport ----------------------------------------------------------
-    def start(self, doc, tick):
+    def start(self, doc, tick, sync=None):
+        """Play from `tick`: with the synth - or, `sync` (a SyncSession with its sound loaded), the recording."""
         if not self.out.ensure():
             return False
         tm = doc.tempo_map()
         self.sec = tm.sec(max(0, tick))
+        self.sync = sync if sync is not None and sync.audio is not None else None
         if self.sec >= self.end_seconds(doc) - END_PAD_S:
             self.sec = 0.0
         ver, times, _ = self._schedule(doc)
         self._ver = ver
         self._i = bisect.bisect_left(times, self.sec)
-        self._chase(doc, tm.tick(self.sec))
+        if self.sync is None:
+            self._chase(doc, tm.tick(self.sec))
+        else:
+            self.out.silence()
+            self._start_recording(doc)
         self.playing = True
         return True
 
     def stop(self):
         if self.playing:
             self.playing = False
+            if self.sync is not None:
+                self.sync.audio.stop()
+                self.sync = None
             for ch, p in self.sounding:
                 self.out.note_off(ch, p)
             self.sounding.clear()
             self.out.silence()
 
+    def end_seconds(self, doc):
+        end = doc.tempo_map().sec(doc.end_tick()) + END_PAD_S
+        s = self.sync
+        if s is not None:                 # (the recording plays on to its end)
+            end = max(end, doc.tempo_map().sec(s.tick_of(doc, s.audio.length)))
+        return end
+
+    # ----- a synced recording ----------------------------------------------------------
+    def _start_recording(self, doc):
+        """The recording from where the song is, and the clock with it."""
+        s = self.sync
+        rec = s.rec_of(doc, doc.tempo_map().tick(self.sec))
+        s.audio.stop()
+        self._pending = rec < 0                  # (the song's lead-in comes first)
+        if not self._pending:
+            s.audio.play_from(rec)
+            self._volume()
+        self._anchor = (rec, time.perf_counter())
+        self._paused = False
+
+    def _volume(self):
+        ch = self.sync.audio.channel if self.sync is not None else None
+        if ch is not None:
+            midi = self.out.midi
+            ch.set_volume(0.0 if getattr(midi, "muted", False) else getattr(midi, "volume", 1.0))
+
+    def _recording_time(self, doc, held):
+        """Where the song is now (s), following the recording's clock (None: not playing a recording)."""
+        s = self.sync
+        if held:                                   # the song waits for the hands: the recording with it
+            if not self._paused:
+                s.audio.stop()
+                self._paused = True
+            return self.sec
+        if self._paused:
+            self._start_recording(doc)
+        rec0, wall0 = self._anchor
+        rec = rec0 + (time.perf_counter() - wall0)
+        if self._pending and rec >= 0:
+            self._pending = False
+            s.audio.play_from(rec)
+            self._volume()
+            self._anchor = (rec, time.perf_counter())
+        elif not self._pending:
+            self._volume()
+        return doc.tempo_map().sec(s.tick_of(doc, rec))
+
     def tick_position(self, doc):
         return doc.tempo_map().tick(self.sec)
 
-    def update(self, dt, doc):
-        """Advance (when playing) and send what's due. Returns False when playback reached the end."""
+    def update(self, dt, doc, held=False):
+        """Advance (when playing) and send what's due. Returns False when playback reached the end. `held`: the song
+        waits (for the hands' exact pose) - a recording stops meanwhile and starts again from there."""
         self.clock += dt
         if self.previews:
             due = [p for p in self.previews if p[0] <= self.clock]
@@ -175,7 +240,8 @@ class Player:
         ver, times, msgs = self._schedule(doc)
         if self._sched is not None and self._i > len(times):
             self._i = len(times)
-        t1 = self.sec + dt * self.speed
+        silent = self.sync is not None                   # (the recording is heard: the synth plays nothing)
+        t1 = self.sec + dt * self.speed if not silent else max(self.sec, self._recording_time(doc, held))
         if ver != getattr(self, "_ver", ver):            # the document changed: carry on from here
             self._i = bisect.bisect_right(times, self.sec)
         self._ver = ver
@@ -186,15 +252,17 @@ class Player:
             kind = st & 0xF0
             ch = st & 0x0F
             if kind == 0x90:
-                if (ch, d1) in self.sounding:
+                if (ch, d1) in self.sounding and not silent:
                     self.out.note_off(ch, d1)
                 self.sounding.add((ch, d1))
-                self.out.note_on(ch, d1, d2)
+                if not silent:
+                    self.out.note_on(ch, d1, d2)
             elif kind == 0x80:
                 if (ch, d1) in self.sounding:
                     self.sounding.discard((ch, d1))
-                    self.out.note_off(ch, d1)
-            else:
+                    if not silent:
+                        self.out.note_off(ch, d1)
+            elif not silent:
                 self.out.short(st, d1, d2)
             i += 1
         self._i = i

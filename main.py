@@ -1473,6 +1473,14 @@ class App:
             if hasattr(self.mode, "screen"):
                 self.mode.screen = self.screen
         result = self.mode.handle_event(event)
+        back = getattr(self.mode, "back_to", None)
+        if back is not None and (result == TO_MENU or result is False or isinstance(result, tuple)):
+            # the player opened from the MIDI Editor (Player, on a synced recording): back to it as it was left -
+            # closing the window or dropping a file there, the editor takes it (it asks about unsaved changes)
+            self.mode.back_to = None
+            self._switch(back)
+            back.resume()
+            return True if result == TO_MENU else back.handle_event(event)
         if result == TO_MENU:
             self.menu()
             return True

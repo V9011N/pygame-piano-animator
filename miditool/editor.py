@@ -39,6 +39,7 @@ from .document import Document, Note, note_with, notes_moved, notes_retimed, not
 from .fingering_ui import FingeringMixin
 from .lanes import LanesMixin
 from .render import RenderMixin
+from .syncview import BAR_H as SYNC_BAR_H, WAVE_H, SyncMixin
 from .theme import px
 from .view import Axis
 from .widgets import SEPARATOR, ContextMenu, MenuItem, ScrollBar
@@ -62,7 +63,7 @@ def _ctrl(mod):
     return bool(mod & (pygame.KMOD_CTRL | pygame.KMOD_META))
 
 
-class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
+class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin, SyncMixin):
     def __init__(self, app):
         self.app = app
         self.fonts = app.fonts
@@ -94,6 +95,7 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         self._init_fingering()
         self._init_lanes()
         self._init_compare()
+        self._init_sync()
 
     # ----- the document -------------------------------------------------------
     def set_document(self, doc, view=None):
@@ -105,6 +107,7 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         self.press = None
         self.menu = None
         self.close_impose()
+        self.close_sync()
         self._reset_fingering()
         self._reset_lanes()
         counts = doc.channel_counts()
@@ -151,9 +154,22 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         self.SB = sb
         want = self.lanes_h if self.lanes_h is not None else min(px(220), a.h * 0.3)
         lanes = int(min(max(want, px(90)), max(px(90), a.h * 0.55)))
-        self.corner = pygame.Rect(a.x, a.y, gw, rh)
-        self.ruler = pygame.Rect(a.x + gw, a.y, a.w - gw - sb, rh)
-        roll_top = a.y + rh
+        top = a.y
+        if self.sync is not None:                      # a synced recording: its bar on top...
+            self.sync_bar = pygame.Rect(a.x, top, a.w, px(SYNC_BAR_H))
+            top = self.sync_bar.bottom
+        else:
+            self.sync_bar = None
+        self.corner = pygame.Rect(a.x, top, gw, rh)
+        self.ruler = pygame.Rect(a.x + gw, top, a.w - gw - sb, rh)
+        roll_top = top + rh
+        if self.sync is not None:                      # ...and its waveform between the ruler and the notes
+            wh = px(WAVE_H)
+            self.wave = pygame.Rect(a.x + gw, roll_top, a.w - gw - sb, wh)
+            self.wave_gutter = pygame.Rect(a.x, roll_top, gw, wh)
+            roll_top += wh
+        else:
+            self.wave = self.wave_gutter = None
         lanes_top = a.bottom - sb - lanes
         roll_bottom = lanes_top - split
         self.splitter = pygame.Rect(a.x, roll_bottom, a.w, split)
@@ -179,6 +195,8 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         self._layout_lanes(pygame.Rect(a.x, lanes_top, a.w, lanes), gw, sb)
         if self.impose is not None:
             self._layout_impose_bar()
+        if self.sync is not None:
+            self._layout_sync_bar()
 
     # world <-> screen (the x axis is shared by the ruler, the rolls and the lanes)
     def x_of(self, tick):
@@ -497,6 +515,8 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
             self.say("Nothing to redo" if redo else "Nothing to undo")
             return
         self.selection = {i for i in self.selection if i in self.doc.notes}
+        if e.recording is not None:                       # a synced recording applied, removed: shown as it now is
+            self._sync_follow()
         if e.retime is not None:                          # everything moved in time: the view goes with it
             self._retimed(e.retime[0] if redo else e.retime[1])
         else:
@@ -605,11 +625,14 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
             if self.splitter.collidepoint(pos):
                 self.press = {"kind": "split", "y": pos[1], "h": self.lanes_rect.h, "moved": True}
                 return True
-            if self.ruler.collidepoint(pos):
+            if self.ruler.collidepoint(pos) or (self.wave is not None and self.wave.collidepoint(pos)):
                 playing = self.app.player.playing
                 self.app.player.stop()                 # (scrubbing while it plays: it carries on from where you let go)
                 self.press = {"kind": "ruler", "moved": True, "resume": playing}
                 self.cursor = max(0, int(round(self.t_of(pos[0]))))
+                return True
+            if self.sync_bar is not None and self.sync_bar.collidepoint(pos):
+                self._sync_bar_click(pos)
                 return True
             if self.corner.collidepoint(pos):
                 self.time_ruler = not self.time_ruler
@@ -624,6 +647,8 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         if self.impose_bar is not None and self.impose_bar.collidepoint(pos):
             if b == 1:
                 self._impose_bar_click(pos)
+            return True
+        if any(r is not None and r.collidepoint(pos) for r in (self.sync_bar, self.wave, self.wave_gutter)):
             return True
         if self.lanes_rect.collidepoint(pos):
             return self._lane_down(e, mod)
@@ -660,7 +685,7 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         self.cursor = tick
         if self.app.player.playing:
             self.app.player.stop()
-            self.app.player.start(self.doc, tick)
+            self.app.start_playing(tick)
             self.follow = True
 
     def _roll_left_down(self, pos, mod):
@@ -800,7 +825,8 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         a = p["anchor"]
         orig = p["orig"]
         raw = a.start + (self.t_of(pos[0]) - p["t"])
-        dt = self.snap(raw, free=free) - a.start
+        on = self._snap_to_recording(raw, free)          # (an attack of a synced recording first, then the grid)
+        dt = (on if on is not None else self.snap(raw, free=free)) - a.start
         dp = int(math.floor(self.u_of(pos[1]))) - p["p"]
         lo_start = min(n.start for n in orig.values())
         dt = max(dt, -lo_start)
@@ -820,7 +846,8 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         p = self.press
         a = p["anchor"]
         minlen = max(1, self.ppq // 32)
-        t = self.snap(self.t_of(pos[0]), free=free)
+        on = None if right else self._snap_to_recording(self.t_of(pos[0]), free)
+        t = on if on is not None else self.snap(self.t_of(pos[0]), free=free)
         d = t - (a.end if right else a.start)
         if p.get("applied") == d:
             return
@@ -839,11 +866,12 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
         if e.button == 2 and p["kind"] != "pan":
             return
         self.press = None
+        self._snap_mark = None
         k = p["kind"]
         if k in ("vscroll", "hscroll"):
             p["bar"].drag = None
         elif k == "ruler":
-            if p.get("resume") and self.app.player.start(self.doc, self.cursor):
+            if p.get("resume") and self.app.start_playing(self.cursor):
                 self.follow = True
         elif k == "band" and not p["moved"]:
             if not p["add"]:
@@ -885,7 +913,7 @@ class Editor(RenderMixin, LanesMixin, FingeringMixin, CompareMixin):
                     shape = pygame.SYSTEM_CURSOR_SIZEWE if edge else pygame.SYSTEM_CURSOR_SIZEALL
                 elif self.draw_mode:
                     shape = pygame.SYSTEM_CURSOR_CROSSHAIR
-            elif self.ruler.collidepoint(pos):
+            elif self.ruler.collidepoint(pos) or (self.wave is not None and self.wave.collidepoint(pos)):
                 shape = pygame.SYSTEM_CURSOR_HAND
             else:
                 shape = self._lane_cursor_shape(pos) or shape

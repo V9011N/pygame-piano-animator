@@ -286,7 +286,8 @@ class Edit:
     """One undoable step: {id: (before, after)} for notes and events (None = not there), {track: (before, after)}
     for where tracks end, `structure` (before, after) when tracks were added - each (format, layout, track count);
     `retime` (forward, back): the tick maps when the step moved everything in time; `moved` (dt, dp): every note in
-    it moved alike, dt ticks and dp semitones (Document.move_notes) - undone and redone by shifting the index."""
+    it moved alike, dt ticks and dp semitones (Document.move_notes) - undone and redone by shifting the index;
+    `recording` (before, after): the synced recording it attached or let go of (Document.recording)."""
     label: str
     notes: dict
     events: dict
@@ -294,6 +295,7 @@ class Edit:
     structure: tuple = None
     retime: object = None
     moved: tuple = None
+    recording: tuple = None
 
 
 @dataclass
@@ -557,6 +559,9 @@ class Document:
         self._cache = {}
         self._note_changes = None         # ids of the notes changed since the index was made (None: unknown)
         self._pedal_changes = None        # ids of the pedal events changed since pedal_series (None: unknown)
+        # the recording the timing was synced to, once applied (recording.SyncSession's record: session, way, offset)
+        # - set in a step of its own (set_recording), so undo and redo take it back and bring it again
+        self.recording = None
         self._events_end = None           # the last event's tick (None: to be looked for)
         self._timing_ids = None           # ids of the tempo, time signature and ramp events (None: not looked for)
 
@@ -756,9 +761,11 @@ class Document:
         tracks = {i: (old, self.tracks[i].end_tick) for i, old in tx["tracks"].items()
                   if old != self.tracks[i].end_tick}
         structure = (tx["structure"], self._structure()) if tx["structure"] not in (None, self._structure()) else None
-        if not notes and not events and not tracks and structure is None:
+        recording = (tx["recording"], self.recording) if tx.get("recording", self.recording) is not self.recording \
+            else None
+        if not notes and not events and not tracks and structure is None and recording is None:
             return None
-        edit = Edit(tx["label"], notes, events, tracks, structure)
+        edit = Edit(tx["label"], notes, events, tracks, structure, recording=recording)
         if moved and moved[1:] != (0, 0) and len(moved[0]) == len(notes) and moved[0] == notes.keys():
             edit.moved = moved[1:]
         self.undo_stack.append(edit)
@@ -775,7 +782,8 @@ class Document:
         self._apply(Edit(tx["label"], {i: (old, self.notes.get(i)) for i, old in tx["notes"].items()},
                          {i: (old, self.events.get(i)) for i, old in tx["events"].items()},
                          {i: (old, self.tracks[i].end_tick) for i, old in tx["tracks"].items()},
-                         (tx["structure"], self._structure()) if tx["structure"] is not None else None), back=True)
+                         (tx["structure"], self._structure()) if tx["structure"] is not None else None,
+                         recording=(tx["recording"], self.recording) if "recording" in tx else None), back=True)
 
     def _auto(self):
         if self._tx is None:
@@ -893,6 +901,15 @@ class Document:
         if auto:
             self.commit()
 
+    def set_recording(self, record):
+        """The synced recording's record (or None), as part of the open step (one of its own if none is open)."""
+        auto = self._auto()
+        self._tx.setdefault("recording", self.recording)
+        self.recording = record
+        self.version += 1
+        if auto:
+            self.commit()
+
     def put_event(self, ev):
         auto = self._auto()
         old = self.events.get(ev.id)
@@ -1002,6 +1019,11 @@ class Document:
                 ids.add(new.id)
 
     def _apply(self, edit, back):
+        if edit.recording is not None:
+            self.recording = edit.recording[0 if back else 1]
+            if not (edit.notes or edit.events or edit.tracks or edit.structure is not None):
+                self.version += 1
+                return
         if edit.structure is not None and not back:
             self._set_structure(edit.structure[1])           # (tracks first: what follows may be in them)
         if edit.moved is not None and edit.notes:
