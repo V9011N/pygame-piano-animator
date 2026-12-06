@@ -15,9 +15,11 @@ file MuseScore would export, plus what a score knows that a MIDI file usually do
     velocities (<sound dynamics>, the marks; sf and the like for one note), the sustain pedal (<pedal>,
     <sound damper-pedal>);
   - what's played rather than written: repeats and voltas taken, D.C. / D.S. al Fine / al Coda followed, ties
-    joined, grace notes just before their note, arpeggiated chords rolled, measured tremolos played out, and a
-    note written twice at the same moment (a hidden voice MuseScore plays instead of a visible one) played once.
-    Small notes are played - MuseScore writes them as cue notes, and plays them.
+    joined, grace notes just before their note, arpeggiated chords rolled, measured tremolos played out, trills,
+    mordents and turns played out (`_ornaments`: unless another voice plays them out already, as MuseScore
+    scores often do in a hidden voice), and a note written twice at the same moment (a hidden voice MuseScore
+    plays instead of a visible one) played once. Small notes are played - MuseScore writes them as cue notes, and
+    plays them; a note at velocity 0 (dynamics="0": MuseScore's way of silencing one) isn't.
 
 Positions are exact (fractions of a quarter note) until the file is written, PPQ ticks a quarter. No pygame.
 """
@@ -50,6 +52,19 @@ DYNAMICS = {"pppppp": 1, "ppppp": 5, "pppp": 10, "ppp": 16, "pp": 33, "p": 49, "
 SUDDEN = {"sf": (112, None), "sfz": (112, None), "sffz": (126, None), "fz": (112, None), "rf": (112, None),
           "rfz": (112, None), "sfp": (112, 49), "sfpp": (112, 33), "sfzp": (112, 49), "fp": (96, 49)}
 HANDS = (("R", "Right hand"), ("L", "Left hand"))
+# ornaments: what each <ornaments> element is played as; the trill's speed and the quick notes of the others
+ORNAMENTS = {"trill-mark": "trill", "shake": "trill", "mordent": "mordent", "inverted-mordent": "inverted-mordent",
+             "turn": "turn", "vertical-turn": "turn", "inverted-turn": "inverted-turn",
+             "inverted-vertical-turn": "inverted-turn", "delayed-turn": "delayed-turn",
+             "delayed-inverted-turn": "delayed-inverted-turn"}
+ACCIDENTALS = {"sharp": 1, "natural": 0, "flat": -1, "double-sharp": 2, "sharp-sharp": 2, "flat-flat": -2,
+               "double-flat": -2, "natural-sharp": 1, "natural-flat": -1}
+INTERVALS = {"half": 1, "whole": 2, "unison": 0}     # (trill-step, two-note-turn: the neighbour that far)
+TRILL_RATE = 12.0                # notes a second in a trill (as many as fit its note, ending on the main note)
+ORN_NOTE_S = 1 / 16              # s each quick note of a mordent or a turn takes (less on a short note)
+MIN_ORN_NOTE_S = 0.03            # s: a note too short for its ornament's notes to last this long is played plain
+NAMES = "CDEFGAB"
+SHARPS, FLATS = "FCGDAEB", "BEADGCF"
 
 
 class ScoreError(ValueError):
@@ -163,11 +178,51 @@ def _float(text, default=None):
 class Note:
     """A note as written: where in its measure (quarters), how long, and what the score says of it."""
     __slots__ = ("start", "dur", "pitch", "voice", "staff", "tie_start", "tie_stop", "grace", "rank", "chord",
-                 "finger", "arp", "trem", "vel", "part", "hand")
+                 "finger", "arp", "trem", "vel", "part", "hand", "orn", "spell", "hidden")
 
     def __init__(self, **kw):
         for k in self.__slots__:
             setattr(self, k, kw.get(k))
+
+
+class Orn:
+    """
+    An ornament on a note: what it is ("trill", "mordent" / "inverted-mordent", "turn" / "inverted-turn",
+    "delayed-turn" / "delayed-inverted-turn") and how the score says to play it; `upper` / `lower` its neighbours
+    (pitches), worked out at its measure's end (_place_ornaments).
+    """
+    __slots__ = ("kind", "start", "step", "turn_end", "long", "below", "acc", "upper", "lower", "finger")
+
+    def __init__(self, kind, el, accs):
+        self.kind = kind
+        start = el.get("start-note")
+        self.start = start if start in ("upper", "below") else "main"      # (a trill: from the main note)
+        self.step = el.get("trill-step") if el.get("trill-step") in INTERVALS else None
+        self.turn_end = el.get("two-note-turn") if el.get("two-note-turn") in ("whole", "half") else None
+        self.long = el.get("long") == "yes"
+        self.below = el.get("placement") == "below"        # (on a chord: its bottom note's, not its top's)
+        default = "below" if kind == "mordent" else "above"
+        self.acc = {}                                       # "above" / "below": the alteration an accidental sets
+        for where, alter in accs:
+            self.acc.setdefault(where or default, alter)
+        self.upper = self.lower = None
+        self.finger = None                                  # (the score's second finger: the neighbour's)
+
+
+def _ornament(o):
+    """The ornament an <ornaments> element marks (Orn), or None: a tremolo, a wavy line, one not played."""
+    kind = mark = None
+    accs = []
+    for x in o:
+        if x.tag in ORNAMENTS and kind is None:
+            kind, mark = ORNAMENTS[x.tag], x
+            if x.tag in ("turn", "vertical-turn") and x.get("slash") == "yes":
+                kind = "inverted-turn"                      # (a turn struck through: from below)
+        elif x.tag == "accidental-mark":
+            alter = ACCIDENTALS.get((x.text or "").strip())
+            if alter is not None:
+                accs.append((x.get("placement"), alter))
+    return Orn(kind, mark, accs) if kind else None
 
 
 class Measure:
@@ -214,10 +269,12 @@ def _read_part(part, pi):
     div = 1                                # divisions per quarter
     transpose = 0
     beats = None
+    fifths = 0                             # the key signature (sharps; flats < 0)
     chord_id = 0
     for mel in part.findall("measure"):
         m = Measure(mel.get("number"))
         pos = end = Fraction(0)
+        spelled = []                       # (start, order, staff, step, octave, alter, note): what's on each line
         last_start = Fraction(0)
         graces = defaultdict(list)         # voice -> [[Note]] waiting for the note they lead to
         trem_open = {}                     # voice -> (chord id, strokes) of a two-note tremolo's first chord
@@ -240,8 +297,10 @@ def _read_part(part, pi):
                     if pos == 0:
                         m.time = beats
                 k = e.find("key")
-                if k is not None and k.findtext("fifths") is not None and pos == 0:
-                    m.key = (_int(k.findtext("fifths")), 1 if (k.findtext("mode") or "") == "minor" else 0)
+                if k is not None and k.findtext("fifths") is not None:
+                    fifths = _int(k.findtext("fifths"))
+                    if pos == 0:
+                        m.key = (fifths, 1 if (k.findtext("mode") or "") == "minor" else 0)
                 tr = e.find("transpose")
                 if tr is not None:
                     transpose = _int(tr.findtext("chromatic")) + 12 * _int(tr.findtext("octave-change"))
@@ -264,28 +323,37 @@ def _read_part(part, pi):
                 voice = (e.findtext("voice") or "1").strip()
                 n = Note(start=start, dur=dur, voice=voice, staff=_int(e.findtext("staff"), 1) or 1, part=pi,
                          pitch=_pitch(pitch_el) + transpose, grace=grace, chord=chord_id,
-                         tie_start=False, tie_stop=False, rank=0)
+                         tie_start=False, tie_stop=False, rank=0, hidden=e.get("print-object") == "no")
                 for t in e.findall("tie"):
                     if t.get("type") == "start":
                         n.tie_start = True
                     elif t.get("type") == "stop":
                         n.tie_stop = True
+                step, octave, alter = _spelling(pitch_el)
+                n.spell = (step, octave, alter, fifths)
+                spelled.append((start, len(spelled), n.staff, NAMES[step], octave, alter, n))
                 nd = _float(e.get("dynamics"))
                 if nd is not None:
                     n.vel = nd * FORTE / 100.0
+                fingers, marks = [], []
                 for no in e.findall("notations"):
                     for f in no.iter("fingering"):
-                        if f.get("substitution") == "yes" or n.finger:
-                            continue
-                        d = re.search(r"[1-5]", f.text or "")
-                        if d:
-                            n.finger = int(d.group())
+                        if f.get("substitution") != "yes" and f.get("alternate") != "yes":
+                            fingers += [int(d) for d in re.findall(r"[1-5]", f.text or "")]
                     a = no.find("arpeggiate")
                     if a is not None:
                         n.arp = (a.get("direction") or "up", a.get("number") or "")
                     t = no.find("ornaments/tremolo")
                     if t is not None:
                         n.trem = ((t.get("type") or "single"), max(1, min(8, _int(t.text, 3) or 3)))
+                    for o in no.findall("ornaments"):
+                        mark = _ornament(o)
+                        if mark is not None:
+                            marks.append(mark)
+                if fingers:
+                    n.finger = fingers[0]
+                for mark in marks:                              # (a trill's "1 3": the neighbour's finger)
+                    mark.finger = fingers[1] if len(fingers) > 1 else None
                 if not (0 <= n.pitch <= 127):
                     prev = None
                     continue
@@ -297,6 +365,10 @@ def _read_part(part, pi):
                     first = trem_open.pop(voice, None)          # (two-note: the chord it alternates with)
                     n.trem = ("stop", n.trem[1], first[0]) if first else None
                 prev = n
+                if nd is not None and nd <= 0:                  # (velocity 0: not played - MuseScore's way of
+                    continue                                    #  silencing a note another voice plays instead)
+                if marks and not grace and not n.trem and not n.hidden:
+                    n.orn = marks                               # (a hidden note's: played out around it already)
                 if grace:
                     n.trem = None
                     slots = graces[voice]
@@ -328,6 +400,7 @@ def _read_part(part, pi):
                 _barline(m, e)
         for slots in graces.values():                          # (grace notes after the last note: at the end)
             _lead(slots, end)
+        _place_ornaments(m.notes, spelled)
         m.length = end
         if beats:
             m.nominal = Fraction(4 * beats[0], beats[1])
@@ -336,9 +409,82 @@ def _read_part(part, pi):
 
 
 def _pitch(p):
-    alter = _float(p.findtext("alter"), 0.0) or 0.0
-    return (_int(p.findtext("octave"), 4) + 1) * 12 + STEPS.get((p.findtext("step") or "C").strip().upper(), 0) \
-        + int(round(alter))
+    step, octave, alter = _spelling(p)
+    return (octave + 1) * 12 + STEPS[NAMES[step]] + alter
+
+
+def _spelling(p):
+    """A <pitch> as written: (its step 0-6 from C, octave, alteration in semitones)."""
+    name = (p.findtext("step") or "C").strip().upper()
+    return (NAMES.index(name) if name in STEPS else 0, _int(p.findtext("octave"), 4),
+            int(round(_float(p.findtext("alter"), 0.0) or 0.0)))
+
+
+def _place_ornaments(notes, spelled):
+    """
+    Each ornament of the measure on its note, its neighbours worked out. One on a chord is the note's nearest the
+    sign - its top note's (the bottom one's if it's below): MuseScore writes a chord's on its first note, and plays
+    it on them all -, two on one chord its two top notes' (a trill in thirds).
+    """
+    if not any(n.orn for n in notes):
+        return
+    chords = defaultdict(list)
+    for n in notes:
+        if not n.grace:
+            chords[n.chord].append(n)
+    for members in chords.values():
+        marks = [mark for n in members if n.orn for mark in n.orn]
+        for n in members:
+            n.orn = None
+        if not marks:
+            continue
+        nearest = sorted(members, key=lambda n: n.pitch, reverse=not marks[0].below)
+        for n, mark in zip(nearest, marks if len(members) > 1 else marks[:1]):
+            if not n.trem:
+                _neighbours(mark, n, spelled)
+                n.orn = mark
+
+
+def _neighbours(mark, n, spelled):
+    """The notes a step above and below n (an ornament's): the key's - or an accidental's earlier in the measure on
+    that line, or the ornament's own - unless it says how far (trill-step, two-note-turn)."""
+    step, octave, alter, fifths = n.spell
+    written = (octave + 1) * 12 + STEPS[NAMES[step]] + alter
+
+    def neighbour(d, where):
+        if mark.step:
+            return n.pitch + d * INTERVALS[mark.step]
+        j = step + d
+        line, name = octave + j // 7, NAMES[j % 7]
+        a = mark.acc.get(where)
+        if a is None:
+            a = _in_effect(spelled, n, name, line, fifths)
+        return n.pitch + (line + 1) * 12 + STEPS[name] + a - written
+
+    if mark.step == "unison":
+        mark.upper = mark.lower = n.pitch
+        return
+    mark.upper = n.pitch + min(2, max(1, neighbour(1, "above") - n.pitch))      # (a half or a whole step: an
+    mark.lower = n.pitch - (INTERVALS[mark.turn_end] if mark.turn_end           #  augmented second is no trill)
+                            else min(2, max(1, n.pitch - neighbour(-1, "below"))))
+
+
+def _in_effect(spelled, n, name, octave, fifths):
+    """The alteration on a line of n's staff where n is: the last note on it before (an accidental carries to the
+    end of the measure), else the key signature's."""
+    best = alter = None
+    for start, order, staff, nm, oc, al, ref in spelled:
+        if ref is n or staff != n.staff or nm != name or oc != octave or start > n.start:
+            continue
+        if best is None or (start, order) > best:
+            best, alter = (start, order), al
+    if best is not None:
+        return alter
+    if fifths > 0 and name in SHARPS[:fifths]:
+        return 1
+    if fifths < 0 and name in FLATS[:-fifths]:
+        return -1
+    return 0
 
 
 def _lead(slots, start):
@@ -503,11 +649,12 @@ def play_order(info):
 # The notes as they're played
 # --------------------------------------------------------------------------- #
 class Played:
-    __slots__ = ("start", "end", "pitch", "vel", "hand", "finger", "voice", "part", "tie")
+    __slots__ = ("start", "end", "pitch", "vel", "hand", "finger", "voice", "part", "tie", "orn", "hidden")
 
-    def __init__(self, start, end, pitch, vel, hand, finger, voice, part, tie=None):
+    def __init__(self, start, end, pitch, vel, hand, finger, voice, part, tie=None, orn=None, hidden=False):
         self.start, self.end, self.pitch, self.vel = start, end, pitch, vel
         self.hand, self.finger, self.voice, self.part, self.tie = hand, finger, voice, part, tie
+        self.orn, self.hidden = orn, hidden
 
 
 class TempoMap:
@@ -667,12 +814,12 @@ def play(score):
         if nt.grace:
             g = tm.ticks_for(q, GRACE_S)
             s0 = max(0, tick(q) - nt.rank * g)
-            notes.append(Played(s0, s0 + g, nt.pitch, vel, hand, nt.finger, nt.voice, nt.part))
+            notes.append(Played(s0, s0 + g, nt.pitch, vel, hand, nt.finger, nt.voice, nt.part, hidden=nt.hidden))
         elif trem and trem[0] == "single":            # a measured tremolo: the note again and again
             unit, step = Fraction(1, 2 ** trem[1]), Fraction(0)
             while step < nt.dur:
                 notes.append(Played(tick(q + step), tick(q + min(nt.dur, step + unit)), nt.pitch, vel, hand,
-                                    nt.finger if step == 0 else None, nt.voice, nt.part))
+                                    nt.finger if step == 0 else None, nt.voice, nt.part, hidden=nt.hidden))
                 step += unit
         elif trem and trem[0] == "start" and (k, nt.chord) in partnered:
             continue                                   # (played out with the chord it alternates with)
@@ -685,17 +832,21 @@ def play(score):
             q0 = min(x for x, _ in first)
             end = max(x + y.dur for x, y in second)
             unit, step, flip = Fraction(1, 2 ** trem[1]), Fraction(0), 0
+            if end > q0:
+                unit = min(unit, (end - q0) / 2)       # (shorter than two strokes: each chord once)
             while q0 + step < end:
                 for _, x in (first if flip == 0 else second):
                     notes.append(Played(tick(q0 + step), tick(min(end, q0 + step + unit)), x.pitch, vel,
                                         hands.get((x.part, x.voice), "R"), x.finger if step < 2 * unit else None,
-                                        x.voice, x.part))
+                                        x.voice, x.part, hidden=x.hidden))
                 step += unit
                 flip ^= 1
         else:
             tie = (nt.tie_start, nt.tie_stop) if (nt.tie_start or nt.tie_stop) else None
-            notes.append(Played(tick(q), tick(q + nt.dur), nt.pitch, vel, hand, nt.finger, nt.voice, nt.part, tie))
+            notes.append(Played(tick(q), tick(q + nt.dur), nt.pitch, vel, hand, nt.finger, nt.voice, nt.part, tie,
+                                nt.orn, nt.hidden))
     notes = _join_ties(notes)
+    notes = _ornaments(notes, tm)
     _roll(notes, raw, tm, tick)
     notes = _tidy(notes)
     # the pedal: down / up as marked (pressed while down: a change - up, then down again)
@@ -748,6 +899,127 @@ def _join_ties(notes):
         if x.tie and x.tie[0]:
             open_[(x.part, x.pitch, x.voice)] = x
     return out
+
+
+FAST_S = 0.3                     # s: a note this short or shorter can be one of a trill written out in notes
+
+
+def _ornaments(notes, tm):
+    """
+    Trills, mordents and turns played out on their notes (tied: the whole of it) - not on a note too short for its
+    notes, nor where the score plays the ornament out already (_written_out).
+    """
+    if not any(x.orn for x in notes):
+        return notes
+    parts, voices = defaultdict(list), defaultdict(list)
+    for x in notes:                                    # (in order: by start)
+        parts[x.part].append(x)
+        voices[(x.part, x.voice)].append(x)
+    starts = {k: [x.start for x in xs] for k, xs in list(parts.items()) + list(voices.items())}
+    out = []
+    for x in notes:
+        o, x.orn = x.orn, None
+        if o is None:
+            out.append(x)
+        elif _written_out(x, o, parts[x.part], starts[x.part], voices[(x.part, x.voice)],
+                          starts[(x.part, x.voice)], 60.0 / (tm.bpm_at(Fraction(x.start, PPQ)) * PPQ)):
+            out.append(x)
+        else:
+            out += _play_ornament(x, o, tm) or [x]
+    return out
+
+
+def _written_out(x, o, part, part_starts, voice, voice_starts, spt):
+    """
+    Does the score play x's ornament out already? MuseScore scores often do, from before MuseScore played them: in
+    another voice while x lasts, quick notes a step or so from it - a hidden one among them (MuseScore's playback
+    voice), or four or more alternating between x's pitch and one other -; or, a trill or a mordent, written out in
+    x's own voice, x its first note: next, as quick as x, the note it alternates with, then x's pitch again (after a
+    trill the note below and then x's are its ending, not the trill).
+    """
+    fast = FAST_S / spt                                # (ticks)
+    lo = bisect.bisect_left(part_starts, x.start - PPQ // 8)
+    hi = bisect.bisect_left(part_starts, x.end)
+    others = [y for y in part[lo:hi]
+              if y.voice != x.voice and abs(y.pitch - x.pitch) <= 3 and y.end - y.start <= fast]
+    if any(y.hidden and y.pitch != x.pitch for y in others):
+        return True
+    pitches = [y.pitch for y in others]
+    if (len(pitches) >= 4 and len(set(pitches)) == 2 and x.pitch in pitches
+            and all(a != b for a, b in zip(pitches, pitches[1:]))):
+        return True
+    partner = {"trill": o.upper, "inverted-mordent": o.upper, "mordent": o.lower}.get(o.kind)
+    if partner is None or partner == x.pitch:
+        return False
+    first = _next_in(voice, voice_starts, x.end)
+    second = _next_in(voice, voice_starts, first[0].end) if first else []
+    if not second:
+        return False
+    step = first[0].end - first[0].start
+    return (any(y.pitch == partner for y in first) and any(y.pitch == x.pitch for y in second)
+            and step <= fast and x.end - x.start <= 1.5 * step)
+
+
+def _next_in(voice, voice_starts, t):
+    """The notes of a voice starting right at tick t (a tick or two either way), or []."""
+    k = bisect.bisect_left(voice_starts, t - 2)
+    return [y for y in voice[k:k + 8] if abs(y.start - t) <= 2]
+
+
+def _play_ornament(x, o, tm):
+    """
+    The notes ornament o plays on note x (ticks), or None if x is too short for them. A trill alternates
+    TRILL_RATE a second, as many as make it end on the main note (or on its two-note turn); a mordent's and a
+    turn's quick notes (ORN_NOTE_S, shorter on a short note) start on the beat, the main note held after them -
+    a delayed turn's come at the note's end.
+    """
+    spt = 60.0 / (tm.bpm_at(Fraction(x.start, PPQ)) * PPQ)       # seconds a tick
+    span = x.end - x.start
+    secs = span * spt
+    m, up, low = x.pitch, o.upper, o.lower
+    if o.kind == "trill":
+        seq = _trill(secs, o, m)
+        if not seq:
+            return None
+        times = [x.start + span * i // len(seq) for i in range(len(seq) + 1)]
+    elif o.kind in ("delayed-turn", "delayed-inverted-turn"):
+        seq = [m, up, m, low, m] if o.kind == "delayed-turn" else [m, low, m, up, m]
+        q = min(ORN_NOTE_S, secs / 8)
+        if q < MIN_ORN_NOTE_S:
+            return None
+        times = [x.start] + [x.end - int(round((4 - i) * q / spt)) for i in range(4)] + [x.end]
+    else:
+        if o.kind in ("mordent", "inverted-mordent"):
+            a = low if o.kind == "mordent" else up
+            seq = [m, a, m, a, m] if o.long else [m, a, m]
+        else:
+            seq = [up, m, low, m] if o.kind == "turn" else [low, m, up, m]
+        q = min(ORN_NOTE_S, secs / len(seq))
+        if q < MIN_ORN_NOTE_S:
+            return None
+        times = [x.start + int(round(i * q / spt)) for i in range(len(seq))] + [x.end]
+    if any(b <= a for a, b in zip(times, times[1:])):
+        return None
+    return [Played(times[i], times[i + 1], p, x.vel, x.hand, x.finger if p == m else o.finger, x.voice, x.part)
+            for i, p in enumerate(seq)]
+
+
+def _trill(secs, o, main):
+    """A trill's pitches over `secs`: from its start note, about TRILL_RATE a second, ending on the main note (or on
+    a two-note turn: the lower neighbour, then the main note); None if even the shortest is too fast."""
+    a, b = (o.upper, main) if o.start == "upper" else (main, o.upper)
+    head = [o.lower] if o.start == "below" else []
+    tail = [o.lower, main] if o.turn_end else []
+    last = o.upper if o.turn_end else main
+    want = secs * TRILL_RATE
+    best = None
+    for k in range(2, max(6, int(want) + 4)):         # (k: the notes alternating)
+        n = len(head) + k + len(tail)
+        if (a, b)[(k - 1) % 2] != last or n < 3 or secs / n < MIN_ORN_NOTE_S:
+            continue
+        if best is None or abs(n - want) < abs(len(best) - want):
+            best = head + [(a, b)[i % 2] for i in range(k)] + tail
+    return best
 
 
 def _roll(notes, raw, tm, tick):

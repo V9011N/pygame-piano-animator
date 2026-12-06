@@ -301,6 +301,140 @@ def test_what_isnt_a_score_is_refused():
 
 
 # --------------------------------------------------------------------------- #
+# Ornaments (at the default 120 BPM: 960 ticks a second)
+# --------------------------------------------------------------------------- #
+def orn(tag, attrs=""):
+    return f"<ornaments><{tag}{attrs}/></ornaments>"
+
+
+EIGHTHS = ATTRIBUTES.replace(f"<divisions>{DIV}</divisions>", "<divisions>8</divisions>")    # (a 32nd: 1)
+
+
+def test_a_trill_from_the_main_note_about_twelve_a_second():
+    got = notes_of(partwise(note("C", 5, 4 * DIV, notations=orn("trill-mark"))))
+    assert [p for _, _, p in got] == [72, 74] * 11 + [72]             # (2 s: 23 notes, so it ends on C)
+    assert [(s, e) for s, e, _ in got] == [(BAR * i // 23, BAR * (i + 1) // 23) for i in range(23)]
+
+
+def test_where_a_trill_starts_and_how_it_ends():
+    def trill(attrs):
+        return [p for _, _, p in notes_of(partwise(note("C", 5, 2 * DIV, notations=orn("trill-mark", attrs))
+                                                   + rest(2 * DIV)))]
+    assert trill(' start-note="upper"') == [74, 72] * 6                    # (1 s: 12 notes)
+    assert trill(' start-note="below"') == [71] + [72, 74] * 5 + [72]
+    assert trill(' two-note-turn="whole"') == [72, 74] * 5 + [70, 72]
+
+
+def test_a_trills_neighbour_by_the_key_and_the_accidentals():
+    f_major = ATTRIBUTES.replace("<fifths>0</fifths>", "<fifths>-1</fifths>")
+    e_major = ATTRIBUTES.replace("<fifths>0</fifths>", "<fifths>4</fifths>")
+
+    def trilled(*measures, attributes=ATTRIBUTES, after=0):
+        return {p for s, _, p in notes_of(partwise(*measures, attributes=attributes)) if s >= after}
+
+    tr = orn("trill-mark")
+    assert trilled(note("A", 4, 4 * DIV, notations=tr), attributes=f_major) == {69, 70}          # (B flat)
+    natural = note("B", 4) + note("A", 4, 3 * DIV, notations=tr)                                  # (a B natural)
+    assert trilled(natural, attributes=f_major, after=Q) == {69, 71}
+    assert trilled(natural, note("A", 4, 4 * DIV, notations=tr), attributes=f_major, after=BAR) == {69, 70}
+    flat_mark = "<ornaments><trill-mark/><accidental-mark>flat</accidental-mark></ornaments>"
+    assert trilled(note("A", 4, 4 * DIV, notations=flat_mark)) == {69, 70}
+    assert trilled(note("C", 5, 4 * DIV, notations=orn("trill-mark", ' trill-step="half"'))) == {72, 73}
+    # C natural in E major: D sharp by the key, an augmented second - a whole step, as it's played
+    assert trilled(note("C", 5, 4 * DIV, notations=tr), attributes=e_major) == {72, 74}
+
+
+def test_a_trill_on_tied_notes_lasts_through_the_tie():
+    got = notes_of(partwise(note("C", 5, 4 * DIV, tie="start", notations=orn("trill-mark")),
+                            note("C", 5, 2 * DIV, tie="stop") + rest(2 * DIV)))
+    assert [p for _, _, p in got] == [72, 74] * 17 + [72]             # (3 s)
+    assert got[0][0] == 0 and got[-1][1] == BAR + 2 * Q
+
+
+def test_mordents():
+    def mordent(attrs="", tag="mordent"):
+        return notes_of(partwise(note("C", 5, notations=orn(tag, attrs)) + rest(3 * DIV)))
+    # its quick notes a 16th of a second each (60 ticks), the main note held after them
+    assert mordent() == [(0, 60, 72), (60, 120, 71), (120, Q, 72)]
+    assert mordent(tag="inverted-mordent") == [(0, 60, 72), (60, 120, 74), (120, Q, 72)]
+    assert mordent(' long="yes"') == [(0, 60, 72), (60, 120, 71), (120, 180, 72), (180, 240, 71), (240, Q, 72)]
+
+
+def test_turns():
+    def turn(tag, attrs="", dur=DIV):
+        return notes_of(partwise(note("C", 5, dur, notations=orn(tag, attrs)) + rest(4 * DIV - dur)))
+    assert turn("turn") == [(0, 60, 74), (60, 120, 72), (120, 180, 71), (180, Q, 72)]
+    assert turn("inverted-turn") == [(0, 60, 71), (60, 120, 72), (120, 180, 74), (180, Q, 72)]
+    assert turn("turn", ' slash="yes"') == turn("inverted-turn")
+    assert turn("delayed-turn") == [(0, 240, 72), (240, 300, 74), (300, 360, 72), (360, 420, 71), (420, Q, 72)]
+    # a 16th (an eighth of a second): its four notes share it
+    assert turn("turn", dur=1) == [(0, 30, 74), (30, 60, 72), (60, 90, 71), (90, 120, 72)]
+
+
+def test_a_note_too_short_for_its_ornament_is_played_plain():
+    sixty_fourths = ATTRIBUTES.replace(f"<divisions>{DIV}</divisions>", "<divisions>16</divisions>")
+    data = partwise(note("C", 5, 1, notations=orn("trill-mark")) + rest(63), attributes=sixty_fourths)
+    assert notes_of(data) == [(0, 30, 72)]
+
+
+def test_an_ornament_on_a_chord_is_its_top_notes():
+    """MuseScore writes a chord's ornament on its first (lowest) note: the trill is the top note's, the others held -
+    the bottom note's when it's below; two of them on the chord, its two top notes' (a trill in thirds)."""
+    def chord(mark):
+        return notes_of(partwise(note("C", 4, 4 * DIV, notations=mark) + note("E", 4, 4 * DIV, chord=True)
+                                 + note("G", 4, 4 * DIV, chord=True)))
+    got = chord(orn("trill-mark"))
+    assert [n for n in got if n[2] in (60, 64)] == [(0, BAR, 60), (0, BAR, 64)]
+    assert {p for _, _, p in got} - {60, 64} == {67, 69}
+    assert {p for _, _, p in chord(orn("trill-mark", ' placement="below"'))} - {64, 67} == {60, 62}
+    assert {p for s, _, p in chord(orn("trill-mark") + orn("trill-mark")) if s > 0} == {64, 65, 67, 69}
+
+
+def test_an_ornament_the_score_plays_out_already_is_played_once():
+    """A hidden voice playing the trill out under the note (MuseScore scores, from before it played ornaments) -
+    the note silenced (velocity 0) or not -, or the trill written out in the marked note's own voice."""
+    hidden = "".join(note(s, 5, 1, voice=2, attrs=' print-object="no"') for s in "DCDCDCDC") + rest(24, 2)
+    data = partwise(note("C", 5, 8, notations=orn("trill-mark")) + rest(24) + backup(32) + hidden,
+                    attributes=EIGHTHS)
+    assert len(notes_of(data)) == 9                                    # (the note and the hidden voice's eight)
+    silent = partwise(note("C", 5, 8, notations=orn("trill-mark"), attrs=' dynamics="0.00"') + rest(24)
+                      + backup(32) + hidden, attributes=EIGHTHS)
+    assert [p for _, _, p in notes_of(silent)] == [74, 72] * 4
+    own = partwise(note("C", 5, 1, notations=orn("trill-mark")) + "".join(note(s, 5, 1) for s in "DCDC") + rest(27),
+                   attributes=EIGHTHS)
+    assert [p for _, _, p in notes_of(own)] == [72, 74, 72, 74, 72]
+
+
+def test_a_trills_written_ending_and_an_inner_voice_dont_stop_it():
+    ending = partwise(note("C", 5, 8, notations=orn("trill-mark")) + note("B", 4, 2) + note("C", 5, 2) + rest(20),
+                      attributes=EIGHTHS)
+    assert [p for _, _, p in notes_of(ending)] == [72, 74, 72, 74, 72, 71, 72]
+    inner = partwise(note("G", 4, 16, notations=orn("trill-mark")) + rest(16) + backup(32)
+                     + note("F", 4, 4, voice=2) + note("F", 4, 4, voice=2, alter=1) + note("G", 4, 4, voice=2)
+                     + rest(20, 2), attributes=EIGHTHS)
+    assert sum(1 for _, _, p in notes_of(inner) if p == 69) == 5       # (1 s: G A G ... G, eleven notes)
+
+
+def test_a_trills_fingering_goes_to_its_notes():
+    two = "<technical><fingering>1</fingering><fingering>3</fingering></technical>"
+    got = played(partwise(note("C", 5, 2 * DIV, notations=orn("trill-mark") + two) + rest(2 * DIV)))["notes"]
+    assert {(x.pitch, x.finger) for x in got} == {(72, 1), (74, 3)}
+    got = played(partwise(note("C", 5, 2 * DIV, notations=orn("trill-mark") + finger(2)) + rest(2 * DIV)))["notes"]
+    assert {(x.pitch, x.finger) for x in got} == {(72, 2), (74, None)}
+
+
+def test_a_note_at_velocity_zero_isnt_played():
+    assert notes_of(partwise(note("C", 5, attrs=' dynamics="0"') + note("D", 5) + rest(2 * DIV))) == [(Q, 2 * Q, 74)]
+
+
+def test_a_two_note_tremolo_shorter_than_its_strokes_still_alternates():
+    data = partwise(note("C", 5, 1, notations='<ornaments><tremolo type="start">2</tremolo></ornaments>')
+                    + note("E", 5, 1, notations='<ornaments><tremolo type="stop">2</tremolo></ornaments>') + rest(30),
+                    attributes=EIGHTHS)
+    assert notes_of(data) == [(0, 60, 72), (60, 120, 76)]
+
+
+# --------------------------------------------------------------------------- #
 # Files
 # --------------------------------------------------------------------------- #
 def test_files_recognised_and_read(tmp_path):

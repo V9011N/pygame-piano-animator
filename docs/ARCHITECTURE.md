@@ -1314,11 +1314,45 @@ changes.
     each (a chord of them together); graces with no note after them in their measure (after-graces), before its
     end. Arpeggiated chords are rolled from the bottom (`direction="down"`: the top), `ROLL_S` 30 ms a note, each
     staff's chord on its own. Measured tremolos are played out: single (1-3 strokes: eighths, 16ths, 32nds) and
-    two-note (the two chords alternating over both notes' time; the finger on the first strokes). Trills, turns
-    and mordents are played as written (one note); fermatas add no time.
-  - Cue notes are played (MuseScore 2 and 3 write small notes as cue notes, and play them). A note written twice
-    at one moment - a hidden voice MuseScore plays instead of a visible one - is played once, the longer; a key
-    struck again ends the note before (`_tidy`).
+    two-note (the two chords alternating over both notes' time - each at least once, however short (SNAPSHOT-04);
+    the finger on the first strokes). Fermatas add no time.
+  - Ornaments (`_ornaments`, v26.1.23.SNAPSHOT-04) are played out on their notes (tied: the whole chain): trills
+    (`trill-mark`, `shake`), mordents (`mordent`: the note below; `inverted-mordent`: above; `long="yes"`: twice),
+    turns (`turn`, `vertical-turn`: above first; `inverted-turn`, a turn struck through - `slash` -: below first;
+    `delayed-turn` / `delayed-inverted-turn`: at the note's end).
+    - The neighbours (`_neighbours`, at the measure's end): the next steps of the scale - the key signature's, or
+      the alteration of the last note on that line of the staff before it in the measure (an accidental carries to
+      the barline), or the ornament's own `<accidental-mark>` (above: the upper one; below: the lower; without a
+      placement, a mordent's is below) -, or `trill-step` / `two-note-turn`; always a half or a whole step away (C
+      natural under a key with D sharp trills to D: the score's own written-out trill in Mephisto does).
+    - A trill starts on the main note (the author's choice; `start-note` upper / below as the score says) and
+      alternates `TRILL_RATE` (12) notes a second, as many as make it end on the main note - or on a two-note turn
+      (below, then the main note) -, evenly over the note. A mordent's and a turn's quick notes take `ORN_NOTE_S`
+      (1/16 s) each from the beat, the main note held after them (on a short note they share it: a turn on a 16th
+      at 120 BPM, four of 30 ticks); a delayed turn's four come at the note's end, after at least half of it. A
+      note too short for its ornament's notes to last `MIN_ORN_NOTE_S` (30 ms) each is played plain.
+    - On a chord the ornament is the top note's (the bottom one's when it's placed below; two marks, the two top
+      notes': a trill in thirds), the others held - MuseScore writes a chord's ornament on its first, lowest note
+      and plays it on every note, which a pianist doesn't. Two fingers on a trilled note ("1 3"): the main note's
+      and the neighbour's.
+    - What the score plays out already isn't played again (`_written_out`). MuseScore played no ornaments before
+      version 3, so transcriptions write them out in a hidden voice (often a two-note tremolo), the visible note
+      sometimes silenced at velocity 0 - or in the marked note's own voice, the mark on its first note. So: no
+      ornament on a hidden note, a grace or a tremolo; none where, while the note lasts, another voice has a hidden
+      note a step or so from it, quick (`FAST_S` 0.3 s or less), or four quick notes or more alternating between
+      it and one other; none where the note's own voice goes on, as quickly, to the note it alternates with and
+      back (a trill's lower note and then the main one after it are its written ending: the trill is played).
+    - On the 22 scores below: of the 48 ornaments that reach `_ornaments` (the rest are on silent, hidden or grace
+      notes), 43 are written out already - in hidden voices (the Barcarolle, the Heroic Polonaise, the
+      Polonaise-Fantaisie, Mephisto) or in their own voice (Ballade No. 4's five, the marks on 32nds and triplet
+      16ths) - and 5 are played: Le festin d'Ésope's three left-hand trills (15-21 notes each; an inner voice moving
+      F-F#-G past the one in bar 52 doesn't stop it) and a short one in the Barcarolle (bar 20). No score has a
+      turn or a mordent with a line through it; the Heroic Polonaise's 14 inverted mordents are on silenced notes.
+  - Cue notes are played (MuseScore 2 and 3 write small notes as cue notes, and play them); a note at velocity 0
+    (`dynamics="0"`: MuseScore's way of silencing one another voice plays instead) isn't (SNAPSHOT-04: 101 notes
+    in three of the 22 scores, sounding faintly and drawn as extra notes before). A note written twice at one
+    moment - a hidden voice MuseScore plays instead of a visible one - is played once, the longer; a key struck
+    again ends the note before (`_tidy`).
   - The measures' order (`play_order`): repeats (a backward barline with no forward one goes back to the start,
     or to just after the last repeat or volta; `times`), voltas by pass, D.C. / D.S. (to the segno) al Fine / al
     Coda ("To Coda" jumps to the coda); after the jump repeats aren't taken and only a volta group's last
@@ -1348,7 +1382,9 @@ changes.
 - Tests: `tests/test_musicxml.py` - small scores written in the test (no score files): positions, ties, graces,
   cue notes, doubled notes, tempo, dynamics, pedal, fingering, hands, tremolos, rolls, repeats and jumps, a pickup
   and rounded tuplets, signatures, timewise and namespaced scores, files and archives, refusals; the player's
-  song, the editor's document (and its export) and the editor opening one.
+  song, the editor's document (and its export) and the editor opening one; ornaments - trills (start, ending,
+  neighbours by key, accidentals and marks, ties, fingers), mordents, turns, chords, too short, written out
+  (hidden voice, silenced note, own voice) or not (a written ending, an inner voice) -, silent notes.
 
 ## Pianists (pianist.py, hand_editor.py) - added 2026-09-26
 - `Pianist` fields: name, color, anatomy (19 bone ids: mc1-5, pp1-5, mp2-5, dp1-5; in model units, about 1.088 cm each) and behavior.

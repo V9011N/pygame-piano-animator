@@ -45,8 +45,11 @@ editable by hand.
   Editor just like a MIDI file. The upper staff goes to the right hand and the lower staff to the left; a note
   drawn on the other staff stays with its voice's hand. Finger numbers in the score become its fingering. The
   tempo, dynamics and pedal marks are played. Repeats, voltas and D.C. / D.S. jumps are followed, ties joined,
-  grace notes played just before the beat, arpeggiated chords rolled and tremolos played out. A note doubled in a
-  hidden voice plays once. The score file itself is never changed: the editor saves projects and exports MIDI.
+  grace notes played just before the beat, arpeggiated chords rolled, and tremolos, trills, mordents and turns
+  played out (trills from the main note, about 12 notes a second) - unless the score already plays them out in
+  notes, as MuseScore transcriptions often do in a hidden voice. A note doubled in a hidden voice plays once, and
+  a note silenced at velocity 0 not at all. The score file itself is never changed: the editor saves projects and
+  exports MIDI.
 - **Recent**: the main menu lists the last five setups you opened - a MIDI file with its soundfont or
   synced recording, or a file or project in the MIDI Editor - to open again in one click.
 - **Settings**: drag the keyboard higher or lower on the screen, choose realistic or equal keys,
