@@ -4,7 +4,8 @@
 
 What if Synthesia had nice lively hands to go along with those falling notes? Well look no further!
 
-Hand-thesia reads MIDI files and animates, in real time and seen from above, the piano keys and a pair of
+Hand-thesia reads MIDI files (and MusicXML scores, such as MuseScore's .mxl) and animates, in real time and
+seen from above, the piano keys and a pair of
 procedurally animated hands playing them - with fingering worked out automatically and
 editable by hand.
 
@@ -40,6 +41,12 @@ editable by hand.
   **sequential mode** (number keys, or M K O ; ' / V D W A LShift), let the planner suggest the rest
   (F shows it; fingering profiles choose how scales, octaves, thirds... are fingered). Exports the
   MIDI file with the fingering embedded, everything else kept as it was.
+- **MusicXML scores** (MuseScore's `.mxl`, or `.musicxml` / `.xml`): open a score in the player or the MIDI
+  Editor just like a MIDI file. The upper staff goes to the right hand and the lower staff to the left; a note
+  drawn on the other staff stays with its voice's hand. Finger numbers in the score become its fingering. The
+  tempo, dynamics and pedal marks are played. Repeats, voltas and D.C. / D.S. jumps are followed, ties joined,
+  grace notes played just before the beat, arpeggiated chords rolled and tremolos played out. A note doubled in a
+  hidden voice plays once. The score file itself is never changed: the editor saves projects and exports MIDI.
 - **Recent**: the main menu lists the last five setups you opened - a MIDI file with its soundfont or
   synced recording, or a file or project in the MIDI Editor - to open again in one click.
 - **Settings**: drag the keyboard higher or lower on the screen, choose realistic or equal keys,
@@ -71,6 +78,7 @@ python -m venv .venv
 pip install -r requirements.txt
 python main.py                   # main menu
 python main.py song.mid          # play a file straight away
+python main.py score.mxl         # ...or a MusicXML score
 python main.py song.mid --edit   # open it in the MIDI Editor
 ```
 
@@ -103,7 +111,8 @@ Python 3.14, the libraries are built into the DLLs and are copied out to `build\
 
 Using the .exe:
 
-- Double-click it, drop MIDI files on its window, or open a `.mid` file with it ("Open with").
+- Double-click it, drop MIDI files or scores on its window, or open a `.mid` or `.mxl` file with it
+  ("Open with").
   The command-line options above work too.
 - It unpacks itself once per version to `%LOCALAPPDATA%\Hand-thesia\<version>` and starts
   quickly from then on.
@@ -123,7 +132,8 @@ To change the icon, edit `tools/make_icon.py` and run it (it writes `assets/icon
 Exported files are copies of the original with a text event before each note:
 `R1`-`R5` / `L1`-`L5` (hand and finger), `F1`-`F5` (finger only) or `R` / `L` (hand only), and
 each hand's notes on its own MIDI channel (the pedals go to both).
-Loading such a file restores the hands and fingers exactly. PIG fingering files (`.txt`) can be
+Loading such a file restores the hands and fingers exactly. A MusicXML score's finger numbers are read
+as `F1`-`F5`, with the hand taken from the staff. PIG fingering files (`.txt`) can be
 opened and exported too.
 
 ## Development

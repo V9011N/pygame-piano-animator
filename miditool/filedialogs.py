@@ -6,11 +6,14 @@ from __future__ import annotations
 import pygame
 
 MIDI_TYPES = [("MIDI files", "*.mid *.midi *.kar *.rmi"), ("All files", "*.*")]
+SCORE_PATTERNS = "*.mxl *.musicxml *.xml"         # MusicXML scores (musicxml.py: MuseScore's .mxl too)
+SOURCE_TYPES = [("MIDI files and scores", "*.mid *.midi *.kar *.rmi " + SCORE_PATTERNS),
+                ("MIDI files", "*.mid *.midi *.kar *.rmi"), ("MusicXML scores", SCORE_PATTERNS), ("All files", "*.*")]
 PROJECT_EXT = ".miditool"
 PROJECT_TYPES = [("MIDI Editor project", "*" + PROJECT_EXT)]
-OPEN_TYPES = [("MIDI files and projects", "*.mid *.midi *.kar *.rmi *" + PROJECT_EXT),
-              ("MIDI files", "*.mid *.midi *.kar *.rmi"), ("MIDI Editor projects", "*" + PROJECT_EXT),
-              ("All files", "*.*")]
+OPEN_TYPES = [("MIDI files, scores and projects", "*.mid *.midi *.kar *.rmi " + SCORE_PATTERNS + " *" + PROJECT_EXT),
+              ("MIDI files", "*.mid *.midi *.kar *.rmi"), ("MusicXML scores", SCORE_PATTERNS),
+              ("MIDI Editor projects", "*" + PROJECT_EXT), ("All files", "*.*")]
 
 
 def _root():

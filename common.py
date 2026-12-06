@@ -890,7 +890,8 @@ class Transport:
 # --------------------------------------------------------------------------- #
 # File dialogs (native, via tkinter)
 # --------------------------------------------------------------------------- #
-_MIDI_TYPES = [("MIDI or PIG files", "*.mid *.midi *.txt"), ("MIDI files", "*.mid *.midi"),
+_MIDI_TYPES = [("MIDI files, scores or PIG files", "*.mid *.midi *.mxl *.musicxml *.xml *.txt"),
+               ("MIDI files", "*.mid *.midi"), ("MusicXML scores", "*.mxl *.musicxml *.xml"),
                ("PIG fingering files", "*.txt"), ("All files", "*.*")]
 _SAVE_MIDI = [("MIDI file", "*.mid"), ("PIG fingering file", "*.txt")]
 _SAVE_PIG = [("PIG fingering file", "*.txt")]

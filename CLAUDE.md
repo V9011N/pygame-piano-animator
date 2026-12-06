@@ -6,7 +6,7 @@ changing a subsystem, and update it when you change behaviour.
 
 ## What this is
 
-A pygame app that plays MIDI files as falling notes above an 88-key keyboard, with
+A pygame app that plays MIDI files (and MusicXML scores, read as MIDI) as falling notes above an 88-key keyboard, with
 procedurally animated hands (seen from above) whose fingering is planned automatically, plus a
 fingering editor (a piano-roll MIDI editor, the `miditool` package) and a pianist/hand editor. Flat
 module layout at the repository root, modules importing each other by name - except the editor,
@@ -16,7 +16,7 @@ a package with relative imports that uses the root modules by name.
 
 ```bash
 pip install -r requirements.txt
-python main.py [song.mid] [--edit] [--no-sound] [--speed X] [--screenshot out.png --at SECONDS]
+python main.py [song.mid | score.mxl] [--edit] [--no-sound] [--speed X] [--screenshot out.png --at SECONDS]
 ```
 
 `--screenshot` renders one frame and exits - useful for checking visual changes without a
@@ -46,7 +46,8 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 | `video_export.py` | The player's "Export video": `VideoExport` (frames via `Visualizer.render_video_frame` piped to ffmpeg from imageio-ffmpeg, the sound rendered offline or cut from a synced recording, muxed; run in steps with Cancel) |
 | `recent.py` | The main menu's Recent list: the last five setups launched (play with soundfont / recording + speed, or edit), in settings.json |
 | `progress.py` | How far a long job has got: `report(frac)` from deep loops, nested `stage(lo, hi)` |
-| `midi_loader.py` | `MidiSong` / `Note`, MIDI + PIG loading, hand assignment, fingering markers, `save_fingered_midi`, `pedal_switches` |
+| `midi_loader.py` | `MidiSong` / `Note`, MIDI + PIG loading (a MusicXML score through `musicxml`: `load_song` → `load_score`), hand assignment, fingering markers, `save_fingered_midi`, `pedal_switches` |
+| `musicxml.py` | MusicXML scores (MuseScore's `.mxl`, `.musicxml`, `.xml`) as the MIDI file they play as (`midi_bytes`; no pygame): `read` (exact positions in quarters), `play` (repeats and jumps - `play_order` -, ties, graces, rolls, tremolos, tempo, dynamics, pedal), the hands by each voice's home staff (`_hands`), the score's fingering as `F<n>` markers, `to_midi` |
 | `hand_split.py` | Beam search that splits single-track MIDI into hands |
 | `fingering.py` | Fingering planner (beam search over chord states, cost weights, `LEARNED_W`, one finger on neighbouring keys - `cluster_shape`, smudges, `score_fingering`) |
 | `glissando.py` | Glissando detection (strings of next-door white or black keys), marked glissandos (`Note.gliss`), episodes |
@@ -59,7 +60,7 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 | `miditool/app.py` | `EditorMode` (a mode of `main.App`: `App.edit`): top bar (+ `common.VolumeSlider`, Menu), status line, files, dialogs, impose and sync jobs (`start_sync`, a recording's sound loaded in a thread, `play_with_recording`: the player with `back_to` the editor - `resume`); `settle` (tests, screenshots); `shared_jobs` (one set of worker processes for the app, stopped by `App.close`) |
 | `miditool/hands_panel.py`, `handsjob.py` | `HandsPanel`: the keyboard and animated hands under the roll (built from the notes, their fingering and the suggestions by `handsjob.build` in a worker process, sent back as a stream of small pickles sharing one memo - `pack` - and taken in a little each frame in its spare time - `Loader`, `HandsPanel.background` - the old hands let go of the same way, `hands.retire_hands`; `live_poses` - `patient` while paused - / `hands_waiting` / `prepare_hands` like the player), hidden and shown by a translucent arrow or H (app setting `editor_hands`) |
 | `miditool/editor.py`, `render.py`, `lanes.py`, `fingering_ui.py`, `compare.py`, `syncview.py`, `view.py` | The roll: `Editor` (layout, input, editing, selection, clipboard) with its mixins - drawing, the lanes, fingering (menus, sequential mode, `sugg` from `fingerjob`), the impose review, a synced recording (its bar, the waveform strip with the heat map, ◀ ▶, Apply, snapping to its attacks); `Axis` (eased scroll / zoom) |
-| `miditool/document.py`, `smf.py`, `timing.py`, `tempo.py`, `combine.py`, `project.py` | `Document` (notes with their fingering marker, every other event kept; transactions + undo; `export` verified by reading back; `from_song`), lossless SMF, tempo / meter maps, tempo keyframes and ramps, overlay / append, project files |
+| `miditool/document.py`, `smf.py`, `timing.py`, `tempo.py`, `combine.py`, `project.py` | `Document` (notes with their fingering marker, every other event kept; transactions + undo; `export` verified by reading back; `from_song`; `from_file` - a score through `file_midi`), lossless SMF, tempo / meter maps, tempo keyframes and ramps, overlay / append, project files |
 | `miditool/fingerjob.py`, `profiles.py`, `jobs.py`, `impose.py`, `cleaner/`, `aligner.py`, `recording.py` | Worker-process jobs (no pygame): the planner on plain data (`suggest`, `resolve`, `difficulty`), fingering profiles (`ProfileStore` in `pianists/fingering profiles`; a profile goes on top of the active pianist, `planner_input` / `prepare`), the pool (`INLINE` for tests), impose (the Human MIDI Cleaner's alignment and plan), syncing to a recording (the Sheet Music Animator's aligner, `sync_job`: decoded by imageio-ffmpeg, DTW, onsets snapped to attacks, confidence; refused below `REJECT_BELOW` 65%) and its model (`SyncSession`: the review's map between ticks and the recording's seconds, applying it - `rewrite_tempo` / `move_to_recording` -, projects) |
 | `miditool/playback.py`, `widgets.py`, `theme.py`, `helpview.py`, `filedialogs.py` | `Player` through `HostOut` (Hand-thesia's synth: hand channels, pedals) - or following a synced recording's clock (`start(..., sync=)`, the synth silent) -, the editor's widgets, colours and `px()` (fonts via `common.ui_font`), the F1 page, tkinter dialogs |
 | `paths.py` | Where bundled files are (`resource()`) and where the user's data goes (`DATA_DIR`: beside the code from source; `%APPDATA%\Hand-thesia` or a portable `pianists` folder beside the .exe when compiled) |
@@ -173,6 +174,12 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 - A chosen soundfont plays in a process of its own (`sf_synth._player_process`, multiprocessing "spawn"),
   which imports `main.py` again: keep `main.py`'s top level free of side effects (everything under
   `if __name__ == "__main__":`).
+- A MusicXML score is read as the MIDI file it plays as (`musicxml.midi_bytes`): the player through
+  `midi_loader.load_song` (`load_score`), the editor and Impose through `miditool.document.file_midi` - so what a
+  score should bring into the app goes into that MIDI file (the hands as the tracks "Right hand" / "Left hand",
+  fingering as `F<n>` markers), not around it. Nothing writes back to a score: the editor's document keeps it as
+  `path` for its name, saves projects and exports .mid. `ScoreError` (a ValueError) says why a file can't be read.
+  Check a change on real scores (MuseScore 1-4 exports) and in `tests/test_musicxml.py` (scores written in the test).
 - Fonts: always `common.ui_font(size, bold)` (or the `fonts` dict from `load_fonts`), never
   `pygame.font.SysFont` - the bundled typeface (assets/fonts, OFL) looks the same on every system, unless the
   user chose another (Settings > Font, `common.set_font_choice`; characters it lacks are borrowed from the bundled

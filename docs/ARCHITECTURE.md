@@ -13,6 +13,9 @@ Detailed design notes, kept up to date as features were added. Start with `CLAUD
     1. Track names.
     2. Two tracks with mean pitches ≥ 7 semitones apart: the higher one is the RH.
     3. Otherwise `hand_split.split_hands()`.
+- `musicxml.py` – a MusicXML score (MuseScore's `.mxl`, `.musicxml`, `.xml`) as the MIDI file it plays as
+  (`midi_bytes`); `midi_loader.load_song` and the MIDI Editor's `Document.from_file` open scores through it
+  (see "MusicXML scores").
 - `hand_split.py` – works out which hand plays each note in unlabeled MIDI.
 - `figures.py` – recognises standard figures and gives them their standard fingering (see below).
 - `fingering.py` – fingering planner.
@@ -1277,6 +1280,75 @@ changes.
 - Projects: "recording" = `SyncSession.to_json` (the path, the onsets' ticks, seconds and confidence, the attacks,
   the way chosen, the heat map and recording-or-synth choices, applied (way, offset) or not). Reopened applied or
   in review; a missing file: "Recording not found" (the sync and heat map kept; Locate… in the bar finds it).
+
+## MusicXML scores (musicxml.py, v26.1.23.SNAPSHOT-03)
+- A score becomes the Standard MIDI File it plays as (`midi_bytes(path)`: `to_midi(read(score_bytes(path)))`), and
+  the app reads that as it reads any MIDI file: the player through `midi_loader.load_song` → `load_score` (a
+  temporary .mid, `load_midi`, the song named after the score, `song.path` the score's - Recent opens it again as a
+  score), the MIDI Editor through `Document.from_file` → `document.file_midi` (Impose takes a score as its perfect
+  source the same way). Nothing ever writes the score: a project keeps the MIDI bytes, Export writes a new .mid.
+- Files (`is_musicxml`, `score_bytes`): `.mxl` - a zip whose `META-INF/container.xml` names the score (without one,
+  the first .xml / .musicxml outside META-INF) -, `.musicxml`, and `.xml` when it is a zip or has
+  `<score-partwise` / `<score-timewise` in its first 16 KB. Namespaces are stripped, a timewise score is turned
+  partwise. A damaged archive, no score in it, more than 256 MB unpacked (`MAX_XML_BYTES`), not MusicXML, no notes:
+  `ScoreError` (a ValueError: the app's "Couldn't open…" / "Could not open…" message says which).
+- Reading (`read`: per part, `[Measure]`): positions are exact (`Fraction`s of a quarter) - `<backup>`, `<forward>`,
+  `<chord/>` at the note before's start, durations in the part's `<divisions>` -, `<transpose>` taken off (sounding
+  pitch); an octave line needs nothing (the pitch written is the one played). A measure is as long as its longest
+  voice (empty: its time signature); tuplets written in whole divisions can leave that a few 480ths of a beat over
+  or under, so a length within `SNAP` (1/32 of a quarter) of the time signature's - or of a whole number of 32nd
+  notes - is that (`_measure_length`), and what follows stays on the beat (over the 22 scores below: 0-5 bars a
+  score, 1-11 480ths off).
+- What's played (`play`):
+  - Tempo: `<sound tempo>`, else the metronome mark (its beat unit and dots); 120 until the first.
+  - Dynamics: `<sound dynamics>` (a percentage of 90, the standard's forte - MuseScore writes velocity / 0.9), else
+    the mark's MuseScore velocity (`DYNAMICS`); a note's own `dynamics` attribute wins; mf (80) before any. A
+    sudden mark (`SUDDEN`: sf, sfz, fz, rf, fp, sfp…) is its note's velocity and then the level before (or the
+    one it sets: sfp, fp) - its `<sound dynamics>` would set the level for good, so it's left out. Hairpins
+    aren't played.
+  - Pedal: `<pedal>` start / stop / change (resume and discontinue as start and stop; a change lifts it for
+    `PEDAL_LIFT_S` 60 ms), `<sound damper-pedal>` (yes, no, a percentage); one mark in two parts counts once; still
+    down at the end, up there. CC64 on the right hand's channel.
+  - Ties joined (by part, pitch and voice - or another voice's note of the pitch ending there); a tied note's
+    finger is its first note's, else a later one's. Grace notes come before their note's beat, `GRACE_S` 70 ms
+    each (a chord of them together); graces with no note after them in their measure (after-graces), before its
+    end. Arpeggiated chords are rolled from the bottom (`direction="down"`: the top), `ROLL_S` 30 ms a note, each
+    staff's chord on its own. Measured tremolos are played out: single (1-3 strokes: eighths, 16ths, 32nds) and
+    two-note (the two chords alternating over both notes' time; the finger on the first strokes). Trills, turns
+    and mordents are played as written (one note); fermatas add no time.
+  - Cue notes are played (MuseScore 2 and 3 write small notes as cue notes, and play them). A note written twice
+    at one moment - a hidden voice MuseScore plays instead of a visible one - is played once, the longer; a key
+    struck again ends the note before (`_tidy`).
+  - The measures' order (`play_order`): repeats (a backward barline with no forward one goes back to the start,
+    or to just after the last repeat or volta; `times`), voltas by pass, D.C. / D.S. (to the segno) al Fine / al
+    Coda ("To Coda" jumps to the coda); after the jump repeats aren't taken and only a volta group's last
+    bracket is played. At most `MAX_PLAYED` (40) times the score's measures (a broken score's loop ends).
+- Hands (`_hands`): MuseScore numbers a part's voices 1-4 on its first staff and 5-8 on its second, and a note
+  moved to the other staff (cross-staff) keeps its voice - so a voice's hand is its home staff's: the one most of
+  its notes are on. A part's main staves are those with at least `MAIN_STAFF` (3%) of its notes: the first is the
+  right hand's, the last the left's; a voice at home on one in between, on an occasional staff, or in a one-staff
+  part goes by its mean pitch (middle C and up: right). The tracks are named "Right hand" / "Left hand", so
+  midi_loader's track-name rule takes them, and its speed rule still gives a note a hand can't reach in time to
+  the other one ("gave N note(s) to the other hand…": 2-345 a score below, the most in Mazeppa and Scriabin's
+  Sonata No. 5, where the score's staves aren't the hands).
+  - Jeux d'eau (two staves, a third for some passages): with the first and last of all the part's staves, the
+    passing third made the real left-hand staff a middle one and nearly everything went to the right hand; with
+    main staves, 2,976 / 1,375.
+- Fingering: each note's first `<technical><fingering>` 1-5 that isn't a substitution, written as the marker
+  `F<n>` right before its note-on - the hand from its track.
+- The file: format 1, PPQ 480 - a conductor track (the title: the work's or movement's, else the file's name; the
+  tempos; time signatures with a power-of-two beat type; key signatures), then "Right hand" (channel 1, program 0,
+  the pedal) and "Left hand" (channel 2). At one tick: note-offs, then the pedal, then each note's marker and
+  note-on.
+- Measured on 22 piano scores exported by MuseScore 1.2 to 4.5 (1:23-18:14 long, 1,337-13,019 notes): every one
+  converts (0.05-1.1 s; the Dante Sonata the slowest) and opens in the player and the MIDI Editor. With fingering:
+  the MuseScore 4.5 Winter Wind (684 notes), Le festin d'Ésope (439), Transcendental Étude No. 10 (187). Each
+  staff's first voice fills its measure but in cadenza bars and the rounding above. Grace notes: 1,310 over the 22
+  (the tests caught them being dropped).
+- Tests: `tests/test_musicxml.py` - small scores written in the test (no score files): positions, ties, graces,
+  cue notes, doubled notes, tempo, dynamics, pedal, fingering, hands, tremolos, rolls, repeats and jumps, a pickup
+  and rounded tuplets, signatures, timewise and namespaced scores, files and archives, refusals; the player's
+  song, the editor's document (and its export) and the editor opening one.
 
 ## Pianists (pianist.py, hand_editor.py) - added 2026-09-26
 - `Pianist` fields: name, color, anatomy (19 bone ids: mc1-5, pp1-5, mp2-5, dp1-5; in model units, about 1.088 cm each) and behavior.

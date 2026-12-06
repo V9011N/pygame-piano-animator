@@ -28,7 +28,7 @@ from .profiles_ui import ProfileWindow
 from . import theme as th
 from .document import Document, ExportError
 from .editor import SNAPS, Editor
-from .filedialogs import MIDI_TYPES, OPEN_TYPES, PROJECT_EXT, PROJECT_TYPES, open_file, save_file
+from .filedialogs import MIDI_TYPES, OPEN_TYPES, PROJECT_EXT, PROJECT_TYPES, SOURCE_TYPES, open_file, save_file
 from .hands_panel import HandsPanel
 from .jobs import Jobs
 from .playback import HostOut, Player
@@ -54,13 +54,16 @@ def shared_jobs(host):
 
 
 def song_document(song):
-    """A MIDI document of a loaded song (midi_loader.MidiSong): its own file when it has one, else its notes."""
+    """A MIDI document of a loaded song (midi_loader.MidiSong): its own file (a MIDI file, a MusicXML score) when it
+    has one, else its notes."""
     path = getattr(song, "path", None)
-    if path and os.path.isfile(path) and os.path.splitext(path)[1].lower() in (".mid", ".midi", ".kar", ".smf"):
-        try:
-            return Document.from_file(path)
-        except Exception:
-            pass
+    if path and os.path.isfile(path):
+        import musicxml
+        if os.path.splitext(path)[1].lower() in (".mid", ".midi", ".kar", ".smf") or musicxml.is_musicxml(path):
+            try:
+                return Document.from_file(path)
+            except Exception:
+                pass
     return Document.from_song(song)
 
 
@@ -117,8 +120,8 @@ class EditorMode:
     def _build_buttons(self):
         B = Button
         self.buttons = [
-            B("Open MIDI…", "open", "Open a MIDI file or a project (Ctrl+O) - or add one to this project: on top, "
-                                    "on a new channel, or appended after it"),
+            B("Open MIDI…", "open", "Open a MIDI file, a MusicXML score or a project (Ctrl+O) - or add one to this "
+                                    "project: on top, on a new channel, or appended after it"),
             B("Save Project…", "save", "Save everything - edits, view, an imposed source - as a project (Ctrl+S)"),
             B("Export MIDI", "export", "Write the edited MIDI file; every note's fingering goes with it (Ctrl+E)"),
             None,
@@ -559,7 +562,7 @@ class EditorMode:
         return os.path.dirname(os.path.abspath(p)) if p else self.last_dir
 
     def open_dialog(self):
-        path = open_file("Open a MIDI file or project", self._start_dir(), OPEN_TYPES)
+        path = open_file("Open a MIDI file, score or project", self._start_dir(), OPEN_TYPES)
         if path:
             self.open_path(path)
         return True
@@ -810,12 +813,12 @@ class EditorMode:
 
     # ----- impose ---------------------------------------------------------------------
     def impose_dialog(self):
-        path = open_file("Choose the perfect source to impose", self._start_dir(), MIDI_TYPES)
+        path = open_file("Choose the perfect source to impose (a MIDI file or score)", self._start_dir(), SOURCE_TYPES)
         if not path:
             return True
         try:
-            with open(path, "rb") as fh:
-                data = fh.read()
+            from .document import file_midi
+            data = file_midi(path)                      # (a score: the MIDI file it plays as)
             src = Document.from_bytes(data, path)
         except Exception as exc:
             self.ask("Couldn't open the perfect source", f"{os.path.basename(path)}: {exc}", [("OK", "ok")],

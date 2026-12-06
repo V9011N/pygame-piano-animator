@@ -271,6 +271,16 @@ def cc_payload(channel, number, value):
     return bytes([0xB0 | channel, number, max(0, min(127, int(value)))])
 
 
+def file_midi(path):
+    """The MIDI data of a file the editor opens: a MIDI file's bytes, or a MusicXML score (.mxl, .musicxml, .xml)
+    made into the MIDI file it plays as (musicxml.midi_bytes - ScoreError if it can't be read)."""
+    import musicxml
+    if musicxml.is_musicxml(path):
+        return musicxml.midi_bytes(path)
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 def display_text(raw):
     """Text from the file (a track's name) as it can be shown: read as latin-1, each control character - the NUL
     many sequencers end a name with ("Piano\\0"), which pygame won't draw; a tab, a line break - a space, the
@@ -625,8 +635,8 @@ class Document:
 
     @classmethod
     def from_file(cls, path):
-        with open(path, "rb") as fh:
-            return cls.from_bytes(fh.read(), path)
+        """A MIDI file - or a MusicXML score, as the MIDI file it plays as (file_midi)."""
+        return cls.from_bytes(file_midi(path), path)
 
     @classmethod
     def from_smf(cls, s):
