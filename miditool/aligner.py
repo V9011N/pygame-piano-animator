@@ -33,9 +33,10 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 MIN_NOTES = 8
 CHORD_GAP = 0.035        # onsets closer than this (s), one after another, are one chord played a little apart...
 CHORD_SPAN = 0.1         # ...as long as the chord is no wider than this (a fast run stays notes)
-ATTACK_LAG = 0.015       # s: the onset flux (10 ms frames of a centred 93 ms window) peaks about this much before
-                         # an attack is heard - 12-20 ms on synthetic recordings (soft and hammer-like attacks alike;
-                         # less in dense music) - so the onsets and attacks found are moved on by it
+ATTACK_LAG = 0.0         # s the onsets and attacks found are moved on by: the onset flux (10 ms frames of a centred
+                         # 93 ms window) peaks at a piano render's note-on (Pianoteq +1 ms, VI Labs -3 ms over 51
+                         # renders; 15 ms made every onset 14 ms late) - though 15-20 ms before an instant attack
+                         # (the tests' additive synth)
 
 
 class SyncError(ValueError):
@@ -469,13 +470,17 @@ def align(notes, y, rolls=None, spectra_out=None):
         lo2[last_row:] = np.maximum(lo2[last_row:], min(k, ny - 1))
         hi2[:last_row] = np.minimum(hi2[:last_row], k)
         hi2 = np.maximum(hi2, lo2 + 1)
-        wf2 = np.maximum.accumulate(_fill(_dtw(Xf, Yf, lo2, hi2, fps=ff, open_end=True, centre=centre,
-                                               pull=PULL, free_from=free))) / ff
-        e2 = np.interp(onsets, np.arange(nx) / ff, wf2)
-        est3, strength3, clarity3 = _refine(spec, shifted, onsets, e2, rolls_s)
-        other = judged(wf2, est3, est3 - e2, strength3, clarity3)
-        if overall_confidence(other[2]) >= overall_confidence(fit[2]) - ANCHOR_TOLERANCE:
-            fit, wf = other, wf2
+        # every row's window reaches the next one's first column: the corridor ahead may have ended short of the
+        # final chord's attack, and a path that can't get from one row to the next is no path at all
+        hi2[:-1] = np.maximum(hi2[:-1], lo2[1:])
+        w2 = _dtw(Xf, Yf, lo2, hi2, fps=ff, open_end=True, centre=centre, pull=PULL, free_from=free)
+        if not np.isnan(w2).any():                      # (a path that broke off is no fit)
+            wf2 = np.maximum.accumulate(w2) / ff
+            e2 = np.interp(onsets, np.arange(nx) / ff, wf2)
+            est3, strength3, clarity3 = _refine(spec, shifted, onsets, e2, rolls_s)
+            other = judged(wf2, est3, est3 - e2, strength3, clarity3)
+            if overall_confidence(other[2]) >= overall_confidence(fit[2]) - ANCHOR_TOLERANCE:
+                fit, wf = other, wf2
     elif late2[-1] - est2[-1] > 1e-3:
         fit = judged(wf, late2, late2 - est, lstrength, lclarity)
     est, shifts, conf, evidence = fit
@@ -587,6 +592,13 @@ SNAP_EARLY = 0.25        # ...and one that lies more than this ahead of the next
 SNAP_TOGETHER = 0.03     # how close to the next note's attack a candidate must be to count as the same moment
 SNAP_GRACE = 0.05        # notes written closer than this (s) before a chord are grace notes, played with it or before
 FINAL_EVENT = 0.1        # onsets this close (s) before the last one belong to the final chord
+SNAP_DIST_FREE = 0.03    # an attack this close (s) to the DTW's estimate costs nothing to snap to...
+SNAP_DIST_COST = 1.0     # ...one further costs this much strength per 0.1 s beyond (a repeated chord's previous
+                         # attack, a neighbour's, a low note's slow rise: most snaps of 80 ms or more were wrong)
+SNAP_CONSENSUS = 2       # events either side whose moves (median) re-centre that cost in a second pass (0: none),
+SNAP_CONSENSUS_COST = 2.0    # ...at this cost: a note or two snapped away from where their neighbours went come
+                             # back, three or more moved together (the DTW off for a moment) keep their move (wider,
+                             # such short runs were held where the DTW had them)
 
 
 RUN_MIN = 8              # this many notes or more, written evenly...
@@ -846,24 +858,46 @@ def _refine(spec, notes, onsets, est, rolls=(), reach=True):
 
     # Viterbi over the candidates of the events (a roll by its first note)
     heads = np.nonzero(first == np.arange(n))[0]
-    score = [cands[heads[0]][1].copy()]
-    back = []
-    for h, k in zip(heads[:-1], heads[1:]):
+
+    def worth(k, centre, cost):
+        """A candidate's strength, less what lying far from `centre` costs. Not the final chord's: it may come after
+        a pause, and were the refinements with and without `reach` to disagree over it, `align` would align again
+        for nothing."""
         tk, sk = cands[k]
-        tp, _ = cands[h]
-        d_est = max(est[k] - est[h], 1e-3)
-        dt = tk[:, None] - tp[None, :]                  # (cand k, cand h)
-        ratio = np.abs(np.log(np.maximum(dt, 1e-3) / d_est))
-        pen = SNAP_RATIO_COST * np.maximum(ratio - np.log(SNAP_FREE_RATIO), 0)
-        pen = np.where(dt < 0.012, 1e3, pen)            # notes cannot be simultaneous or reversed
-        tot = score[-1][None, :] - pen
-        j = np.argmax(tot, axis=1)
-        score.append(sk + tot[np.arange(len(tk)), j])
-        back.append(j)
-    pick = [int(np.argmax(score[-1]))]
-    for i in range(len(heads) - 2, -1, -1):
-        pick.append(int(back[i][pick[-1]]))
-    pick.reverse()
+        if not cost or onsets[k] >= last_chord:
+            return sk
+        return sk - cost * np.maximum(np.abs(tk - centre) - SNAP_DIST_FREE, 0) / 0.1
+
+    def viterbi(centres, cost):
+        score = [worth(heads[0], centres[0], cost).copy()]
+        back = []
+        for i, (h, k) in enumerate(zip(heads[:-1], heads[1:])):
+            tk, _ = cands[k]
+            sk = worth(k, centres[i + 1], cost)
+            tp, _ = cands[h]
+            d_est = max(est[k] - est[h], 1e-3)
+            dt = tk[:, None] - tp[None, :]                  # (cand k, cand h)
+            ratio = np.abs(np.log(np.maximum(dt, 1e-3) / d_est))
+            pen = SNAP_RATIO_COST * np.maximum(ratio - np.log(SNAP_FREE_RATIO), 0)
+            pen = np.where(dt < 0.012, 1e3, pen)            # notes cannot be simultaneous or reversed
+            tot = score[-1][None, :] - pen
+            j = np.argmax(tot, axis=1)
+            score.append(sk + tot[np.arange(len(tk)), j])
+            back.append(j)
+        pick = [int(np.argmax(score[-1]))]
+        for i in range(len(heads) - 2, -1, -1):
+            pick.append(int(back[i][pick[-1]]))
+        return pick[::-1]
+    pick = viterbi(est[heads], SNAP_DIST_COST)
+    if SNAP_CONSENSUS and len(heads) > 2:
+        # Again, each event now drawn towards where its neighbours went: the DTW may be off by a little for a
+        # stretch (they all moved), or right where one attack alone pulled its note away (they stayed).
+        moved = np.array([cands[h][0][j] for h, j in zip(heads, pick)]) - est[heads]
+        w = SNAP_CONSENSUS
+        padded = np.r_[np.full(w, np.nan), moved, np.full(w, np.nan)]
+        either_side = np.r_[np.arange(w), np.arange(w + 1, 2 * w + 1)]      # (not the event itself)
+        near = np.nanmedian(padded[np.arange(len(heads))[:, None] + either_side], axis=1)
+        pick = viterbi(est[heads] + near, SNAP_CONSENSUS_COST)
     idx = [0] * n
     for h, j in zip(heads, pick):
         idx[h] = j

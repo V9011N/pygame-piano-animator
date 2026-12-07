@@ -1221,9 +1221,12 @@ changes.
   - Onsets made strictly increasing by lifting only one that isn't after the one before - the reference added
     10 us times the onset's index to all of them: a ramp of 0.2 s by a 35-minute performance's 22,500th onset,
     the whole fit drifting 100 ppm late (seen as a steadily growing error, not a rate in the audio).
-  - `ATTACK_LAG` 15 ms added to the onsets and attacks: the 10 ms frames of a centred 93 ms window see an
-    attack's rise before it's heard - on synthetic recordings the raw onsets were 12-20 ms early (soft and
-    hammer-like attacks alike, the same through a whole piece; less in dense music).
+  - `ATTACK_LAG` added to the onsets and attacks, 15 ms until the tuning on rendered pairs below (now 0): the
+    10 ms frames of a centred 93 ms window see an instant attack's rise before it's heard - on synthetic
+    recordings the raw onsets were 12-20 ms early (soft and hammer-like attacks alike, the same through a whole
+    piece; less in dense music). On piano renders they come out at the note-on (measured below): a real attack
+    rises over 20-50 ms and differs from the synth's in more than that (the synth given such a rise was still
+    13-15 ms early).
   - Long recordings: the coarse DTW's whole matrix grows with the product of the lengths (3.3 GB and 70 s for 35
     minutes); past `COARSE_CELLS` (40M cells: two 10-minute pieces) frames pooled k at a time are matched first
     (`_coarse_path`), then the coarse stage searches 8 s either side of that path. The refinement's spectra are
@@ -1234,8 +1237,92 @@ changes.
     +2.1 GB -> +0.43 GB, median onset error 114 ms (the ramp) -> 0 ms (p95 33 ms), 98.9% confidence. A 9-minute
     piece: 6 s, about +570 MB.
 - Measured on synthetic recordings (an additive synth: `tests/sync_support.py`): the same music 100% (onsets a
-  few ms off); other music 18-20%; noise 0%; a recording that skipped 4 s of a 20 s piece 64% (rejected), 2 s of
-  32 s 87% - the skipped stretch's onsets about 0.28 sure, the rest 1.0.
+  few ms off; 21 ms early, all alike, since `ATTACK_LAG` is 0 - the synth's attacks are instant); other music
+  22% (20% before the tuning below); noise 0%; a recording that skipped 4 s of a 20 s piece 64% (rejected), 2 s of
+  32 s 88% - the skipped stretch's onsets 0.25 sure, the rest 1.0.
+- Tuned on rendered pairs (2026-12-06): 12 pieces of 2-24 minutes (6 MAESTRO performances, a Moonlight Sonata from
+  Kunst der Fuge, 5 self-made), each a TARGET MIDI rendered through Pianoteq (five pianos) and VI Labs Modern D, some
+  through heavy compression too (51 renders), and a RAW MIDI of the same piece in its own timing. Each MIDI synced
+  to every render of it as Sync… does, and scored onset by onset against where the render plays it:
+  - TARGET: its own onsets on the render's clock. VI Labs' renders of the MAESTRO pieces start at the first note (the
+    second of silence before it trimmed), and the VI Labs host moves every tempo change to the nearest beat: the
+    self-made pieces' VI Labs renders seemed to drift 50-300 ms from their TARGETs until scored with the tempo map so
+    moved; then they score as Pianoteq's do.
+  - RAW: where the render plays the TARGET notes Impose (`miditool.impose`) pairs each onset's notes with, only where
+    that pairing can be trusted (80% of the onsets: half or more of the notes paired, within 60 ms of each other in
+    the TARGET, in order with mostly paired neighbours and within 0.3 s of the line through them, and not in a
+    passage one file plays twice and the other once).
+  - Imposed: the RAW with the TARGET imposed (Impose's Apply: the TARGET's notes in the RAW's timing), scored as the
+    RAW (84% of its onsets). Hardly easier than the RAW (5.5 against 5.9% over 100 ms below): the other timing is
+    what's hard, not the other notes.
+
+  Every scored onset of the 51 renders (bias: the median signed error, + late):
+
+  | MIDI | onsets | bias ms | median | p90 | p95 | p99 | > 50 ms | > 100 ms | > 250 ms |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | TARGET before | 249,396 | +14.2 | 15.7 | 50 | 75 | 216 | 9.97% | 3.41% | 0.77% |
+  | TARGET now | | -0.2 | 10.1 | 30 | 44 | 86 | 3.79% | 0.71% | 0.12% |
+  | RAW before | 120,329 | +11.1 | 14.9 | 73 | 144 | 448 | 13.98% | 7.33% | 2.57% |
+  | RAW now | | -3.5 | 11.3 | 55 | 123 | 441 | 10.83% | 5.89% | 2.29% |
+  | imposed before | 126,145 | +11.7 | 15.6 | 102 | 310 | 211,986 | 16.65% | 10.12% | 5.65% |
+  | imposed now | | -3.4 | 11.4 | 53 | 113 | 527 | 10.60% | 5.54% | 2.28% |
+
+  TARGET > 100 ms by render (Pianoteq, compressed, VI Labs, compressed) 3.41, 3.02, 3.41, 3.63% -> 0.78, 0.65,
+  0.74, 0.61%; RAW 6.82, 7.28, 7.06, 8.51% -> 5.95, 6.62, 5.22, 6.23%. The worst imposed onset 280 s -> 12.5 s.
+  Overall confidence as it was (TARGET lowest 86.0 -> 86.6%, median 92.7 -> 92.8%; RAW lowest 76.6 -> 77.1%, median
+  90.6 -> 90.9%: none rejected). Onsets under 50% sure are 5% of them and hold 18-19% of the errors over 100 ms. The
+  changes, each measured on a screening set (one Pianoteq and one VI Labs render a piece, neither compressed;
+  > 100 ms):
+  - `ATTACK_LAG` 15 -> 0 ms (above): TARGET median 15.0 -> 10.7 ms, bias +13.5 -> -1.5 ms, the tails as they were.
+    Debussy alone comes out early without it (bias -6 ms, median 10.7 -> 12.2 ms).
+  - Snapping's distance cost (`SNAP_DIST_FREE` 30 ms, `SNAP_DIST_COST` 1.0 of strength per 0.1 s beyond; the
+    Viterbi went by strength and spacing alone): 87% of the TARGETs' errors over 100 ms were notes snapped 80 ms or
+    more from the DTW's estimate to another attack - a repeated chord's previous one, a neighbour's, a low note's slow
+    rise. TARGET 3.29 -> 0.93%, RAW 6.71 -> 5.56%. Not the final chord's: it may come after a pause, and charged
+    in one refinement but not the one that reaches for it, the two disagreed and `align` aligned again for nothing
+    (a 24-minute piece 20 -> 26 s).
+  - A second pass (`SNAP_CONSENSUS` 2, `SNAP_CONSENSUS_COST` 2.0) with that cost centred on the median move of the 2
+    events either side: a note or two snapped away from where their neighbours went come back, three or more that
+    moved together (the DTW off for a moment) keep their move. TARGET 0.93 -> 0.78%, RAW 5.56 -> 5.49%; on all 51
+    renders TARGET 0.88 -> 0.71% (better in every piece), RAW 5.96 -> 5.89%, imposed 5.60 -> 5.54%. Wider, the
+    TARGETs gain and the RAWs lose (3, 4, 6 either side: TARGET 0.72, 0.69, 0.68%, RAW 5.57, 5.60, 5.61%; 6 on all 51:
+    0.64%, 6.03%, 5.67%): a run of a few onsets the DTW had off was held where the DTW put it.
+  - The final chord's re-alignment (`ANCHOR_LATE`): its corridor could leave a row whose window ended before the
+    next one's began - no path through, the NaNs papered over by `_fill`: every onset of the imposed Un Sospiro on VI
+    Labs went a median 169 s late (up to 280 s) at 91-92% confidence. Each row's window now reaches the next one's
+    first column, and a path that still breaks off isn't taken (`test_a_long_final_chord_after_a_pause_is_found`).
+  - Tried and left: the distance cost at 0.5, 2 or 4 (the TARGETs gain, the RAWs lose: their notes lie where the DTW
+    can't quite say) or free to 80-100 ms; the consensus dearer (6 at 4.0: TARGET 0.59%, RAW 6.02%; 12 at 3.0) or
+    cheaper (6 at 1.0, all 51 renders: TARGET 0.87%, no better than none); `PENALTY` 0.2 or 0.45 (0.45: TARGET 0.59%,
+    RAW 6.76%); `LEVEL_W` 0.5 or 1.0; `CORRIDOR` 2.5 s; `HOLD_AFTER` 0.6 s; `ANCHOR_LATE` 0.15 s; `ATTACK_LAG` 3 ms;
+    `PULL` 0, 0.01, 0.02, 0.03 (0.02 best on the screening set, RAW 5.61 -> 5.43%; on all 51 renders, the consensus 6
+    wide, TARGET 0.64 -> 0.60%, RAW 6.03 -> 5.93%, imposed 5.67 -> 5.72%, a point either way by piece: noise); no
+    scale-run re-timing; the coarse DTW run again up to a late final chord. The screening set flatters: a setting
+    is kept once all 51 renders agree.
+  - What's left - the RAWs' big errors are now the DTW's (80% of those over 100 ms snapped less than 80 ms): uniform
+    figures at another tempo or slowing, where any placement costs the DTW the same (the Appassionata's closing
+    tremolo ~200 ms late); a slow sparse passage between dense ones the RAW plays in other proportions (Chopin's 2nd
+    sonata at RAW 114-122 s: the dense bars stretched into it, 4-9 s off); a repeat one file plays and the other
+    skips (the Moonlight's 3rd movement, up to 12.5 s); the Presto of Chopin's 2nd sonata, where Impose's pairing
+    slips a bar (the truth is doubtful). Where the DTW is off for a moment the right snap is a long one, so the
+    distance cost costs a little there: Un Sospiro's RAW 6.7 -> 7.2% and Scriabin's 5th sonata's 9.9 -> 10.2% over
+    100 ms before the consensus. In the TARGETs: Ocean's arpeggio groups snapped a pattern early together, and the
+    Appassionata's last pp chord after the fermata on VI Labs, 2.1 s early (1.7 s before).
+
+  | piece (renders) | TARGET median ms | TARGET > 100 ms | RAW median ms | RAW > 100 ms |
+  |---|---:|---:|---:|---:|
+  | Beethoven Appassionata, MAESTRO (4) | 14.7 -> 9.6 | 4.27 -> 0.94% | 14.0 -> 11.4 | 9.89 -> 8.98% |
+  | Beethoven Moonlight Sonata, Kunst der Fuge (3) | 15.1 -> 9.8 | 2.50 -> 0.45% | 13.9 -> 10.5 | 8.59 -> 6.73% |
+  | Chopin Ballade 1, self-made (3) | 12.4 -> 9.2 | 1.04 -> 0.12% | 10.4 -> 9.9 | 2.88 -> 2.31% |
+  | Chopin Ocean, self-made (5) | 23.9 -> 10.8 | 7.74 -> 1.65% | 20.5 -> 9.6 | 11.39 -> 6.12% |
+  | Chopin Prelude 24, self-made (7) | 19.5 -> 10.6 | 4.56 -> 1.09% | 20.9 -> 12.0 | 10.52 -> 5.65% |
+  | Chopin Revolutionary, self-made (5) | 20.9 -> 10.4 | 5.49 -> 1.48% | 21.2 -> 11.3 | 7.58 -> 4.75% |
+  | Chopin Sonata 2, MAESTRO (4) | 17.0 -> 10.0 | 3.72 -> 0.75% | 13.1 -> 10.2 | 6.84 -> 5.20% |
+  | Debussy Images Book 1, MAESTRO (3) | 10.7 -> 12.2 | 2.22 -> 0.39% | 14.1 -> 15.1 | 5.03 -> 3.08% |
+  | Liszt Un Sospiro, self-made (7) | 16.3 -> 9.0 | 1.88 -> 0.37% | 16.9 -> 10.2 | 6.68 -> 7.32% |
+  | Scriabin Fantasy Op 28, MAESTRO (3) | 16.6 -> 10.6 | 3.57 -> 0.88% | 15.3 -> 11.7 | 8.21 -> 7.23% |
+  | Scriabin Sonata 2, MAESTRO (3) | 15.2 -> 11.0 | 1.38 -> 0.23% | 13.7 -> 11.1 | 3.09 -> 2.18% |
+  | Scriabin Sonata 5, MAESTRO (4) | 13.8 -> 9.5 | 3.97 -> 0.77% | 12.8 -> 11.3 | 9.90 -> 10.44% |
 - Below `REJECT_BELOW` 65%: "Not similar enough", with its percentage; nothing is changed or kept. Otherwise
   "Sync complete" in the reference's words - "Audio synced with xx% confidence!", then few (over 95%), some
   (85-95%) or many (under 85%) adjustments to make - and the review opens.
