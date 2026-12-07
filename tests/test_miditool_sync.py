@@ -1,7 +1,7 @@
 """
 Syncing the MIDI Editor's document to a recording (miditool.aligner, recording, syncview): a recording of the same
 music is trusted and lands every onset where it's heard, other music is rejected below 65%, a skipped stretch shows
-up as unsure; applying rewrites the tempo map (notes keep their ticks) or moves the notes (and pedals), one undo step
+up as unsure, one made from the MIDI keeps its timing; applying rewrites the tempo map (notes keep their ticks) or moves the notes (and pedals), one undo step
 that undo takes back to the review; dragged notes snap to the recording's attacks; the recording plays in time,
 goes into projects, and opens in the player lined up.
 """
@@ -85,6 +85,80 @@ def test_a_long_final_chord_after_a_pause_is_found(hold, pause):
     nominal = np.asarray(r.nominal)
     err = np.abs(np.asarray(r.actual) - np.where(nominal < end - 1e-6, ss.warp(nominal), late))
     assert np.median(err) < 0.025 and err.max() < 0.05
+
+
+def test_a_recording_made_from_the_midi_keeps_its_timing(monkeypatch):
+    """A recording made from the MIDI (rendered, or recorded with it) is told from a performance, and there onsets
+    the attack search took to another note's attack go back on the line through their neighbours."""
+    notes = ss.piece(1, bars=10)
+    plain = [(p, s, e) for p, s, e, _ in notes]
+    refine = aligner._refine
+
+    def astray(*a, **k):                                   # five onsets snapped to someone else's attack
+        est, strength, clarity = refine(*a, **k)
+        est = est.copy()
+        est[10:60:10] += np.array([0.09, -0.09, 0.09, -0.09, 0.09])
+        return est, strength, clarity
+
+    monkeypatch.setattr(aligner, "_refine", astray)
+    made = aligner.align(plain, ss.synthesize(notes, lead=1.5))
+    assert made.steady
+    err = np.abs(np.asarray(made.actual) - (np.asarray(made.nominal) + 1.5))
+    assert np.median(err) < 0.025 and err.max() < 0.04            # (the synth's attacks are found ~20 ms early)
+    played = aligner.align(plain, ss.synthesize(ss.performed(notes)))
+    assert not played.steady                                       # a performance keeps its own timing...
+    err = np.abs(np.asarray(played.actual) - ss.warp(np.asarray(played.nominal)))
+    assert np.all(err[10:60:10] > 0.05)                            # ...so nothing tells those snaps from its rubato
+
+
+def test_a_steady_recordings_line():
+    rng = np.random.default_rng(4)
+    nominal = np.cumsum(rng.uniform(0.08, 0.5, 400))
+    wrong = rng.choice(len(nominal), 12, replace=False)
+    for rate in (1.0, 1.3):                                        # rendered as written, or at another tempo
+        actual = 2.5 + rate * nominal + rng.normal(0, 0.004, len(nominal))
+        snapped = actual.copy()
+        snapped[wrong] += rng.choice([-1, 1], 12) * rng.uniform(0.1, 0.4, 12)
+        assert np.abs(aligner.steady_line(nominal, snapped) - actual).max() < 0.025     # the wrong ones' places too
+    gaps = np.diff(nominal, prepend=0.0)
+    own = np.cumsum(gaps * np.exp(np.cumsum(rng.normal(0, 0.03, len(nominal))))) + rng.normal(0, 0.03, len(nominal))
+    assert aligner.steady_line(nominal, own) is None               # another performance: its own tempo and timing
+    assert aligner.steady_line(nominal, ss.warp(nominal)) is None  # (the tests' swaying one)
+    assert aligner.steady_line(nominal[:30], 2.5 + nominal[:30]) is None                 # too few onsets to tell
+
+
+def _hearing(monkeypatch, notes, calls=None, length=None):
+    """transcriber.heard hears `notes` (performed; ss.heard_of) in any recording - the calls made go into `calls`."""
+    from miditool import transcriber
+    tx = ss.heard_of(notes, length or len(ss.synthesize(notes)) / ss.SR)
+
+    def heard(path, report=None, cancelled=None, fetch=False):
+        if calls is not None:
+            calls.append({"path": path, "fetch": fetch})
+        if report is not None:
+            report("transcribe", 0.5)
+        return tx
+    monkeypatch.setattr(transcriber, "heard", heard)
+    return tx
+
+
+def test_a_transcription_puts_every_onset_where_it_is_heard(rec, monkeypatch):
+    _hearing(monkeypatch, ss.performed(rec["notes"]))
+    r = aligner.sync_job(rec["good"], ss.columns(ss.document_of(rec["notes"])), heard=True)
+    assert r["heard"] and r["overall"] > 0.95
+    err = np.abs(r["actual"] - truth(r["ticks"]))
+    assert np.median(err) < 0.005 and err.max() < 0.015              # (the heard onsets: TX_LAG early)
+    near = np.array([np.abs(r["attacks"] - t).min() for t in truth(r["ticks"])])
+    assert near.max() < 0.005                                        # (and the attacks: the heard onsets)
+
+
+def test_a_transcription_of_other_music_is_rejected(rec, monkeypatch):
+    cols = ss.columns(ss.document_of(rec["notes"]))
+    _hearing(monkeypatch, ss.performed(ss.waltz()))
+    assert aligner.sync_job(rec["other"], cols, heard=True)["overall"] < aligner.REJECT_BELOW
+    _hearing(monkeypatch, [], length=30.0)                           # (no piano heard at all)
+    r = aligner.sync_job(rec["good"], cols, heard=True)
+    assert r["overall"] < aligner.REJECT_BELOW and not len(r["attacks"])
 
 
 def test_overall_confidence_penalises_lost_notes():
@@ -206,6 +280,87 @@ def test_a_recording_of_other_music_changes_nothing(app, rec):
     assert _synced(app, rec["other"], doc) is None
     assert app.dialog.title == "Not similar enough" and "nothing was changed" in app.dialog.message
     assert not doc.dirty and doc.recording is None and app.editor.wave is None
+
+
+def _answer(app, choice):
+    app.dialog.choice = choice
+    ev(app, pygame.MOUSEMOTION, pos=(1, 1), rel=(0, 0), buttons=(0, 0, 0))
+
+
+def test_syncing_to_a_transcription_in_the_editor(app, rec, monkeypatch):
+    import pianist
+    from miditool import transcriber
+    calls = []
+    _hearing(monkeypatch, ss.performed(rec["notes"]), calls)
+    monkeypatch.setattr(transcriber, "have_model", lambda path=None: True)
+    app.editor.set_document(ss.document_of(rec["notes"]))
+    app.choose_sync(rec["good"])
+    assert app.dialog.title == "Sync to good.wav" and app.dialog.default == "heard"     # (transcribing, unless
+    app.render()                                                                      # quick was chosen last)
+    _answer(app, "heard")
+    p = app.busy["progress"]
+    assert os.path.exists(p.path) and app._busy_progress() == ("Syncing to good.wav…", None, None)
+    app.render()
+    pump(app)
+    assert calls == [{"path": rec["good"], "fetch": False}]
+    assert app.busy is None and not os.path.exists(p.path)          # (done: its progress file gone)
+    assert app.dialog.title == "Sync complete" and "Few adjustments need to be made" in app.dialog.message
+    assert app.editor.sync is not None and pianist.app_setting("sync_heard") is True
+
+
+def test_the_model_is_downloaded_only_if_the_user_agrees(app, rec, monkeypatch):
+    import pianist
+    from miditool import transcriber
+    calls = []
+    _hearing(monkeypatch, ss.performed(rec["notes"]), calls)
+    monkeypatch.setattr(transcriber, "have_model", lambda path=None: False)
+    app.editor.set_document(ss.document_of(rec["notes"]))
+    app.choose_sync(rec["good"])
+    _answer(app, "heard")
+    d = app.dialog
+    assert d.title == "Download the transcription model?" and "172 MB" in d.message and d.default == "download"
+    app.render()
+    _answer(app, "cancel")                                           # not now: nothing happens
+    assert app.busy is None and app.dialog is None and not calls
+    app.choose_sync(rec["good"])
+    _answer(app, "heard")
+    _answer(app, "quick")                                            # the quick sync instead...
+    pump(app)
+    assert not calls and app.dialog.title == "Sync complete" and app.editor.sync is not None
+    assert pianist.app_setting("sync_heard") is False                # ...the default next time
+    app.dialog = None
+    app.editor.set_document(ss.document_of(rec["notes"]))
+    app.choose_sync(rec["good"])
+    assert app.dialog.default == "quick"
+    _answer(app, "heard")
+    _answer(app, "download")                                         # agreed: downloaded first
+    pump(app)
+    assert calls == [{"path": rec["good"], "fetch": True}] and app.dialog.title == "Sync complete"
+
+
+def test_esc_stops_a_transcription(app, rec, monkeypatch):
+    from miditool.jobs import Progress
+    _hearing(monkeypatch, ss.performed(rec["notes"]))
+    app.editor.set_document(ss.document_of(rec["notes"]))
+    app.start_sync(rec["good"], heard=True)
+    p = app.busy["progress"]
+    ev(app, pygame.KEYDOWN, key=pygame.K_ESCAPE)
+    assert app.busy is None and Progress(p.path).cancelled()        # (the job, finding it gone, stops)
+    pump(app)
+    assert app.editor.sync is None and app.dialog is None
+    app.busy = {"kind": "sync", "text": "Transcribing x.wav…", "t0": 0.0, "progress": Progress(), "name": "x.wav"}
+    p = app.busy["progress"]
+    Progress(p.path).report("download", 0.3)
+    assert app._busy_progress() == ("Downloading the transcription model…", 0.3, None)
+    Progress(p.path).report("transcribe", 0.25)
+    app.busy["read_t"] = -1.0
+    app._busy_progress()
+    app.busy["read_t"], app.busy["stage_t0"] = -1.0, app.busy["stage_t0"] - 30.0
+    text, frac, left = app._busy_progress()                          # (a quarter done in 30 s: 90 s to go)
+    assert text == "Transcribing x.wav…" and frac == 0.25 and 89 < left < 92
+    app.render()                                                     # (how far it has got: a bar, %, time left)
+    app.leave()                                                      # (back to the menu: stopped too)
+    assert app.busy is None and not os.path.exists(p.path)
 
 
 def test_unsure_stretches_are_gone_through(app, rec):

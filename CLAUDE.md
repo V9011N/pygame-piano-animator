@@ -29,7 +29,8 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Headless (SDL dummy drivers); `tests/conftest.py` redirects `pianist.FOLDER` to a temp dir.
+Headless (SDL dummy drivers); `tests/conftest.py` redirects `pianist.FOLDER` and `paths.DATA_DIR` (so the
+cache: the transcription model, transcriptions) to a temp dir.
 Add a test for new behaviour where it can be checked numerically (fingering results, detected
 gestures, editor state after scripted keys). Keep tests fast and free of local data.
 
@@ -57,13 +58,13 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
 | `pianist.py` | `Pianist` model (anatomy, behaviour settings, skin), storage in `pianists/` |
 | `hand_editor.py` | "Pianists & hands" studio (browser, overview - with fingers curled by the wheel, `hands.bend_chain` - anatomy, behaviour pages) |
 | `miditool/` | The fingering editor (from MIDI Tool): a piano-roll MIDI editor - notes, velocity / pedal / tempo lanes, tempo ramps and bake, combining files, fingering profiles, imposing a perfect source, syncing to a recording, `.miditool` projects, lossless SMF round trip. Its modules below |
-| `miditool/app.py` | `EditorMode` (a mode of `main.App`: `App.edit`): top bar (+ `common.VolumeSlider`, Menu), status line, files, dialogs, impose and sync jobs (`start_sync`, a recording's sound loaded in a thread, `play_with_recording`: the player with `back_to` the editor - `resume`); `settle` (tests, screenshots); `shared_jobs` (one set of worker processes for the app, stopped by `App.close`) |
+| `miditool/app.py` | `EditorMode` (a mode of `main.App`: `App.edit`): top bar (+ `common.VolumeSlider`, Menu), status line, files, dialogs, impose and sync jobs (`choose_sync`: Transcribe or Quick, the model's download asked first - `ask_model`; `start_sync`, how far it has got - `jobs.Progress` - and Esc; a recording's sound loaded in a thread, `play_with_recording`: the player with `back_to` the editor - `resume`); `settle` (tests, screenshots); `shared_jobs` (one set of worker processes for the app, stopped by `App.close`) |
 | `miditool/hands_panel.py`, `handsjob.py` | `HandsPanel`: the keyboard and animated hands under the roll (built from the notes, their fingering and the suggestions by `handsjob.build` in a worker process, sent back as a stream of small pickles sharing one memo - `pack` - and taken in a little each frame in its spare time - `Loader`, `HandsPanel.background` - the old hands let go of the same way, `hands.retire_hands`; `live_poses` - `patient` while paused - / `hands_waiting` / `prepare_hands` like the player), hidden and shown by a translucent arrow or H (app setting `editor_hands`) |
 | `miditool/editor.py`, `render.py`, `lanes.py`, `fingering_ui.py`, `compare.py`, `syncview.py`, `view.py` | The roll: `Editor` (layout, input, editing, selection, clipboard) with its mixins - drawing, the lanes, fingering (menus, sequential mode, `sugg` from `fingerjob`), the impose review, a synced recording (its bar, the waveform strip with the heat map, ◀ ▶, Apply, snapping to its attacks); `Axis` (eased scroll / zoom) |
 | `miditool/document.py`, `smf.py`, `timing.py`, `tempo.py`, `combine.py`, `project.py` | `Document` (notes with their fingering marker, every other event kept; transactions + undo; `export` verified by reading back; `from_song`; `from_file` - a score through `file_midi`), lossless SMF, tempo / meter maps, tempo keyframes and ramps, overlay / append, project files |
-| `miditool/fingerjob.py`, `profiles.py`, `jobs.py`, `impose.py`, `cleaner/`, `aligner.py`, `recording.py` | Worker-process jobs (no pygame): the planner on plain data (`suggest`, `resolve`, `difficulty`), fingering profiles (`ProfileStore` in `pianists/fingering profiles`; a profile goes on top of the active pianist, `planner_input` / `prepare`), the pool (`INLINE` for tests), impose (the Human MIDI Cleaner's alignment and plan), syncing to a recording (the Sheet Music Animator's aligner, `sync_job`: decoded by imageio-ffmpeg, DTW, onsets snapped to attacks, confidence; refused below `REJECT_BELOW` 65%) and its model (`SyncSession`: the review's map between ticks and the recording's seconds, applying it - `rewrite_tempo` / `move_to_recording` -, projects) |
+| `miditool/fingerjob.py`, `profiles.py`, `jobs.py`, `impose.py`, `cleaner/`, `aligner.py`, `transcriber.py`, `recording.py` | Worker-process jobs (no pygame): the planner on plain data (`suggest`, `resolve`, `difficulty`), fingering profiles (`ProfileStore` in `pianists/fingering profiles`; a profile goes on top of the active pianist, `planner_input` / `prepare`), the pool (`INLINE` for tests; `Progress`: a file a long job reports to, deleted to stop it), impose (the Human MIDI Cleaner's alignment and plan), syncing to a recording (the Sheet Music Animator's aligner, `sync_job`: decoded by imageio-ffmpeg, DTW, onsets snapped to attacks - a recording made from the MIDI held to its timing -, confidence; refused below `REJECT_BELOW` 65%; or to its transcription, `heard=`: what Kong et al.'s piano transcription model hears - `transcriber`, the model in numpy, its checkpoint downloaded on the user's say-so and read without unpickling code, transcriptions kept in `paths.cache_dir()`) and its model (`SyncSession`: the review's map between ticks and the recording's seconds, applying it - `rewrite_tempo` / `move_to_recording` -, projects) |
 | `miditool/playback.py`, `widgets.py`, `theme.py`, `helpview.py`, `filedialogs.py` | `Player` through `HostOut` (Hand-thesia's synth: hand channels, pedals) - or following a synced recording's clock (`start(..., sync=)`, the synth silent) -, the editor's widgets, colours and `px()` (fonts via `common.ui_font`), the F1 page, tkinter dialogs |
-| `paths.py` | Where bundled files are (`resource()`) and where the user's data goes (`DATA_DIR`: beside the code from source; `%APPDATA%\Hand-thesia` or a portable `pianists` folder beside the .exe when compiled) |
+| `paths.py` | Where bundled files are (`resource()`) and where the user's data goes (`DATA_DIR`: beside the code from source; `%APPDATA%\Hand-thesia` or a portable `pianists` folder beside the .exe when compiled); what can be had again (`cache_dir()`: `cache/` beside the data, or `%LOCALAPPDATA%\Hand-thesia` compiled) |
 | `build.py` | Nuitka single-file build (`dist/Hand-thesia.exe`); `requirements-build.txt`, `assets/` (icon, from `tools/make_icon.py`) |
 | `version.py` | `VERSION` (`vYY.MAJOR.MINOR`, e.g. `v26.1.0`), shown in the window title and bottom-left corner |
 | `anim_check.py` | Does the drawn hand match what's played: `check_song` (notes with no finger, tips pulled onto / off their keys, late strikes; anatomy / speed / solver) |
@@ -95,7 +96,7 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
   fingering, suggestions or the active pianist change (`HandsPanel._key`), in a worker process (`handsjob.build`:
   a thread of the app's own would slow every frame while it ran); the suggestions come from `fingerjob.suggest` in
   one too (`jobs.py`, "spawn") - keep pygame drawing out of `fingerjob`, `handsjob`, `profiles`, `impose`, `cleaner`,
-  `aligner`, `recording`,
+  `aligner`, `transcriber`, `recording`,
   and keep every script that opens the editor under `if __name__ == "__main__":`. Tests run the jobs inline
   (`conftest`: `jobs.INLINE`); `EditorMode.settle()` waits for the fingering and the hands. The editor freezes the
   garbage collector after every edit (`hands.retire_hands`' `gc.freeze`): leave nothing in a reference cycle
@@ -188,5 +189,10 @@ gestures, editor state after scripted keys). Keep tests fast and free of local d
   goes through `miditool.document.display_text`.
 - Don't commit third-party data (MIDI collections, PIG files, PDFs, reference images) or
   personal `pianists/` files; `.gitignore` covers them.
+- The transcription model (`miditool/transcriber.py`, 172 MB, CC BY 4.0) is never bundled or committed: it's
+  downloaded into `paths.cache_dir()` only when the user agrees (the editor asks, naming its size and source), its
+  MD5 checked. It's a PyTorch checkpoint, a pickle: read it only through `read_checkpoint` (tensors only - never
+  `pickle.load` or `torch.load`), and keep the app free of PyTorch (the network runs in numpy; check a change to
+  it against `tests/test_miditool_transcriber.py`'s plain network and, with the model, against PyTorch).
 - Windows is the main target (the author's machine); paths go through `os.path`, and file
   dialogs use tkinter.

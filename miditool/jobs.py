@@ -10,10 +10,69 @@ inputs go in when it finishes - a stale result is dropped by its token.
 from __future__ import annotations
 
 import multiprocessing
+import os
 from concurrent.futures import ProcessPoolExecutor
 
 WORKERS = 2
 INLINE = False              # run each job here and now instead (the tests: no processes to start)
+
+
+class Progress:
+    """
+    How far a long job in a worker process has got - and whether it's still wanted: a small file the app makes
+    (Progress()), the job writes now and then (Progress(path).report(stage, fraction)) and the app reads while it
+    waits (`read`). `close` deletes it: the job is over - or no longer wanted, and the job, finding it gone
+    (`cancelled`), stops.
+    """
+    _doomed = []            # files to delete that couldn't be yet (open in the job's process that very moment)
+
+    def __init__(self, path=None):
+        if path is None:
+            import tempfile
+            fd, path = tempfile.mkstemp(prefix="hand-thesia-job-", suffix=".progress")
+            os.close(fd)
+        self.path = path
+        self._last = (None, 0.0)
+
+    def report(self, stage, fraction):
+        """(The job.) `stage` (one word) is `fraction` (0..1) done."""
+        try:
+            with open(self.path, "r+", encoding="utf-8") as fh:     # (never made again once the app let go of it)
+                fh.write(f"{stage} {min(max(float(fraction), 0.0), 1.0):.4f}")
+                fh.truncate()
+        except OSError:
+            pass
+
+    def cancelled(self):
+        """(The job.) Is it no longer wanted?"""
+        return not os.path.exists(self.path)
+
+    def read(self):
+        """(The app.) (stage, fraction) as last reported: (None, 0.0) before anything was."""
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                stage, frac = fh.read().split()
+            self._last = (stage, float(frac))
+        except (OSError, ValueError):
+            pass                                    # (in the middle of a report: the one before)
+        return self._last
+
+    def close(self):
+        """(The app.) Done with it: deleted - and a job still running stops."""
+        Progress._doomed.append(self.path)
+        Progress.sweep()
+
+    @classmethod
+    def sweep(cls):
+        left = []
+        for p in cls._doomed:
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(p)
+        cls._doomed = left
 
 
 def _warm():
@@ -81,6 +140,8 @@ class Jobs:
 
     def poll(self):
         """[(kind, token, result, error)] of the jobs finished since the last poll."""
+        if Progress._doomed:
+            Progress.sweep()
         out = []
         for kind, (fut, token) in list(self._running.items()):
             if not fut.done():
@@ -106,3 +167,4 @@ class Jobs:
                 except Exception:
                     pass
             self._pool = None
+        Progress.sweep()

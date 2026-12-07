@@ -13,6 +13,12 @@ to keep anything. The user's data then goes to
   - %APPDATA%\\Hand-thesia on Windows (~/.local/share/hand-thesia
     elsewhere). A folder from before the app was renamed (Piano Animator,
     piano-animator) is moved there the first time.
+
+What the app downloads or works out and could again (the transcription
+model, recordings' transcriptions) goes to a cache folder (`cache_dir`):
+`cache` beside the user's data from source or portable, else
+%LOCALAPPDATA%\\Hand-thesia - where the compiled program unpacks itself too,
+not roaming with the user's settings (~/.cache/Hand-thesia elsewhere).
 """
 import os
 import sys
@@ -54,6 +60,20 @@ def user_data_dir(compiled=COMPILED, exe_folder=None, platform=sys.platform, env
 
 
 DATA_DIR = user_data_dir()          # the user's pianists/, settings and the log live here
+
+
+def cache_dir(compiled=COMPILED, data_dir=None, exe_folder=None, platform=sys.platform, env=os.environ):
+    """Where what can be had again is kept (see the module docstring)."""
+    data = data_dir or DATA_DIR
+    if not compiled or os.path.isdir(os.path.join(exe_folder or exe_dir(), "pianists")):
+        return os.path.join(data, "cache")
+    if platform == "win32":
+        base = env.get("LOCALAPPDATA")
+        return os.path.join(base, APP_NAME) if base else os.path.join(data, "cache")
+    if platform == "darwin":
+        return os.path.join(os.path.expanduser("~"), "Library", "Caches", APP_NAME)
+    base = env.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, APP_NAME)
 
 
 def resource(*parts):

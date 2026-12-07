@@ -16,8 +16,14 @@ The whole MIDI is matched against the whole recording: silence, applause or a ha
 the music are left out (`_active_range`), and the final chord may ring on (or come after a long pause) at no
 cost.
 
+Or the recording is transcribed first (`heard`: transcriber.py - a neural network hears which keys sound and
+which just started) and the MIDI matched to that: the DTW compares the transcription with the MIDI's piano roll
+(`heard_features`, `roll_features`), and every onset snaps to heard onsets of its own pitches (`_refine_heard`).
+Slower (the transcription), and far more exact.
+
 `sync_job` is the editor's worker job (jobs.py): it decodes the recording (with imageio-ffmpeg's own ffmpeg),
-aligns the notes and finds the recording's attacks (for dragged notes to snap to). No pygame here.
+transcribes it if asked, aligns the notes and finds the recording's attacks (for dragged notes to snap to). No
+pygame here.
 """
 from __future__ import annotations
 
@@ -134,6 +140,14 @@ PULL = 0.05            # (fine stage) cost per frame and second of lying away fr
 HOLD_AFTER = 0.15      # seconds after the last onset from which the final chord may be held as long as it rings
 ANCHOR_LATE = 0.3      # the final chord found this much (s) later than the alignment put it: align again up to it,
 ANCHOR_TOLERANCE = 0.005   # and keep that unless it fits this much worse (a long final ring is judged harshly)
+STEADY_WINDOW = 6.0    # s either side of an onset: the neighbours a line is drawn through (`steady_line`)...
+STEADY_STRAY = 0.05    # ...that it lies on, within this (s), if the recording keeps the MIDI's own timing...
+STEADY_SHARE = 0.25    # ...which it does when fewer of its onsets than this stray: a recording made from the MIDI
+                       # (rendered, or recorded with it) - rendered pairs 1.5-14% of theirs, other performances of
+                       # the same music 62-85%
+STEADY_SNAPPED = 0.03  # there, an onset that strays goes back on its line if the attack search moved it more than this
+                       # (s): it took another note's attack (one the search left, the DTW put there itself)
+STEADY_MIN = 40        # onsets a recording needs for that check
 
 
 def _unit_rows(x, floor=0.0):
@@ -305,6 +319,7 @@ class Alignment:
     shifts: np.ndarray        # how far the refinement moved each onset from the DTW estimate (s)
     confidence: np.ndarray | None = None   # 0..1 per onset: how sure the algorithm is about it
     evidence: dict | None = None           # the separate measures the confidence is made of (per onset)
+    steady: bool = False      # the recording keeps the MIDI's own timing (made from it: `steady_line`)
 
     @property
     def overall(self):
@@ -397,12 +412,48 @@ def chord_rolls(onsets):
     return out
 
 
-def align(notes, y, rolls=None, spectra_out=None):
+def _local_line(x, y, win, iters=4, keep=0.03):
+    """y where a line through the points within +-win of each x (increasing) puts it: fitted by least squares, then
+    again without the points further than `keep` (or three times the typical distance) from their lines; y itself
+    where fewer than three points are left to draw one."""
+    x0, y0 = x[0], y[0]
+    x, y = x - x0, y - y0                              # (small numbers for the running sums)
+    lo, hi = np.searchsorted(x, x - win, "left"), np.searchsorted(x, x + win, "right")
+    w = np.ones(len(x))
+    fit = y
+    for _ in range(iters):
+        n, sx, sy, sxx, sxy = (s[hi] - s[lo] for s in
+                               (np.r_[0.0, np.cumsum(v)] for v in (w, w * x, w * y, w * x * x, w * x * y)))
+        den = n * sxx - sx * sx
+        ok = (n >= 3) & (den > 1e-9 * n * n)
+        m = np.maximum(n, 1.0)
+        slope = np.where(ok, (n * sxy - sx * sy) / np.where(ok, den, 1.0), 0.0)
+        fit = np.where(ok, sy / m + slope * (x - sx / m), y)
+        off = np.abs(y - fit)
+        w = (off <= max(keep, 3 * float(np.median(off)))).astype(float)
+    return fit + y0
+
+
+def steady_line(nominal, actual):
+    """Where each onset lies if the recording keeps the MIDI's own timing - made from it: rendered, or recorded with
+    it -: on a line through its neighbours (`_local_line`, STEADY_WINDOW either side). None if it doesn't: too few
+    onsets to tell, or more than STEADY_SHARE of them off their lines (another performance's own timing)."""
+    x, y = np.asarray(nominal, float), np.asarray(actual, float)
+    if len(x) < STEADY_MIN:
+        return None
+    line = _local_line(x, y, STEADY_WINDOW)
+    if np.mean(np.abs(y - line) > STEADY_STRAY) > STEADY_SHARE:
+        return None
+    return line
+
+
+def align(notes, y, rolls=None, spectra_out=None, heard=None):
     """
     The time map from the MIDI's seconds to the recording's: `notes` (midi pitch, start, end, ...) in seconds, `y`
     the recording (mono float32 at SR); `rolls`: groups of onset times played as one event (None: chord_rolls).
     `spectra_out` (a dict), if given, gets the refinement's spectra ("L", "flux", "fps", "a0") for `attacks_from`.
-    Raises SyncError when there's nothing to fit.
+    `heard`: the recording's transcription (transcriber.Heard) - matched instead of its spectrum (`heard_features`,
+    `_refine_heard`). Raises SyncError when there's nothing to fit.
     """
     notes = sorted(notes, key=lambda n: n[1])
     if len(notes) < MIN_NOTES:
@@ -424,15 +475,20 @@ def align(notes, y, rolls=None, spectra_out=None):
     else:
         rolls_s = [tuple(t - s0 for t in r) for r in rolls]
 
+    def features(fps):
+        if heard is None:
+            return score_features(shifted, fps, ls), audio_features(ya, fps)
+        return roll_features(shifted, fps, ls), heard_features(heard, a0, len(ya) // (SR // fps) + 1, fps)
+
     # coarse: the whole matrix at 10 frames/s
     fc = 10
-    Xc, Yc = score_features(shifted, fc, ls), audio_features(ya, fc)
+    Xc, Yc = features(fc)
     nxc = len(Xc)
     wc = _coarse_path(Xc, Yc, fc, None if held is None else int(np.ceil(held * fc)))
 
     # fine: 50 frames/s inside a corridor around the coarse path
     ff = 50
-    Xf, Yf = score_features(shifted, ff, ls), audio_features(ya, ff)
+    Xf, Yf = features(ff)
     nx, ny = len(Xf), len(Yf)
     centre = np.interp(np.arange(nx) / ff, np.arange(nxc) / fc, wc / fc) * ff
     r = np.full(nx, int(CORRIDOR * ff))
@@ -454,9 +510,12 @@ def align(notes, y, rolls=None, spectra_out=None):
         conf_, ev_ = onset_confidence(Xf, Yf, wf_, onsets, est_, shifts_, strength_, clarity_, ff)
         return est_, shifts_, conf_, ev_
 
-    spec = _spectra(ya, max(p for p, _, _ in shifted))
+    if heard is None:
+        spec = _spectra(ya, max(p for p, _, _ in shifted))
+    else:
+        spec = _heard_spectra(heard, a0, len(ya) / SR)
     est2, strength, clarity = _refine(spec, shifted, onsets, est, rolls_s, reach=False)
-    fit = judged(wf, est2, est2 - est, strength, clarity)
+    fit, found = judged(wf, est2, est2 - est, strength, clarity), (strength, clarity)
     late2, lstrength, lclarity = _refine(spec, shifted, onsets, est, rolls_s)
     if late2[-1] - est2[-1] > ANCHOR_LATE:
         # The final chord may come well after where the alignment put it: the performer paused before it,
@@ -480,13 +539,21 @@ def align(notes, y, rolls=None, spectra_out=None):
             est3, strength3, clarity3 = _refine(spec, shifted, onsets, e2, rolls_s)
             other = judged(wf2, est3, est3 - e2, strength3, clarity3)
             if overall_confidence(other[2]) >= overall_confidence(fit[2]) - ANCHOR_TOLERANCE:
-                fit, wf = other, wf2
+                fit, wf, found = other, wf2, (strength3, clarity3)
     elif late2[-1] - est2[-1] > 1e-3:
-        fit = judged(wf, late2, late2 - est, lstrength, lclarity)
+        fit, found = judged(wf, late2, late2 - est, lstrength, lclarity), (lstrength, lclarity)
     est, shifts, conf, evidence = fit
+    # A recording made from the MIDI keeps its timing: there an onset the attack search took off the line through
+    # its neighbours took another note's attack (a repeated chord's, a neighbour's) - back on the line with it
+    line = steady_line(onsets, est)
+    if line is not None:
+        back = (np.abs(est - line) > STEADY_STRAY) & (np.abs(shifts) > STEADY_SNAPPED)
+        if back.any():
+            new = np.where(back, line, est)
+            est, shifts, conf, evidence = judged(wf, new, shifts + (new - est), *found)
     if spectra_out is not None:
         spectra_out.update(spec, a0=a0)
-    return Alignment(onsets + s0, est + a0 + ATTACK_LAG, shifts, conf, evidence)
+    return Alignment(onsets + s0, est + a0 + ATTACK_LAG, shifts, conf, evidence, steady=line is not None)
 
 
 # ------------------------------------------------------------------------------------ confidence
@@ -757,7 +824,9 @@ def _refine(spec, notes, onsets, est, rolls=(), reach=True):
 
     Candidates are the peaks of a per-pitch onset detector around the DTW estimate; a Viterbi pass
     maximises their strength while keeping the order and not changing the spacing of neighbouring
-    notes by more than SNAP_FREE_RATIO."""
+    notes by more than SNAP_FREE_RATIO. (A transcription's spectra: `_refine_heard`.)"""
+    if spec.get("heard"):
+        return _refine_heard(spec, notes, onsets, est, rolls, reach)
     L, flux, fps, binhz = spec["L"], spec["flux"], spec["fps"], spec["binhz"]
     nb = flux.shape[1]                                  # (the bins kept: every one the notes' pitches need)
     by_time = {}
@@ -973,6 +1042,207 @@ def _refine(spec, notes, onsets, est, rolls=(), reach=True):
     return final, spec_, clarity
 
 
+# ------------------------------------------------------------------------------------ syncing to a transcription
+# The recording transcribed first (transcriber.py: which keys sound and which just started, 100 frames a second, and
+# the onsets it hears) and the MIDI matched to that: the DTW compares the transcription with the MIDI's piano roll and
+# its onsets (no partials: the model hears pitches), and every onset snaps to heard onsets of its own pitches. Tuned on
+# rendered pairs (docs/ARCHITECTURE.md, "Syncing to a transcription").
+TX_FPS = 100             # the transcription's frames a second (transcriber.FPS)
+TX_FLOOR = 0.05          # model outputs below this are nothing
+TX_AUDIO_NORM = 0.5      # a frame of the transcription is scaled up to full size from this size on
+TX_TAIL = 0.6            # the MIDI's piano roll rings on after a note-off at this level (decaying: the pedal)
+TX_LEVEL_W = 0.35        # weight of "which keys sound" against "which just started" (FLUX_W) in the DTW's match
+TX_TOGETHER = 0.05       # heard onsets this close (s, the span) are one moment of an event
+TX_STRENGTH = 6.0        # a candidate where all of an event's pitches start (as SNAP_CAP)
+TX_SURE = 0.6            # a heard onset this sure (onset output) or more counts in full
+TX_OWN = 0.05            # then each onset takes its own pitches' heard onsets within this (s) of its moment
+TX_MIN_GAP = 0.012       # consecutive events at least this far apart (s)...
+TX_CLOSE = 0.1           # ...unless written closer than this (s): then they may sound together
+TX_LAG = 0.0025          # s the heard onsets are moved back by (the model's are 2-3 ms late on rendered pairs)
+
+
+def _tx_pool(M, a0, n, fps, how):
+    """n rows of the transcription's M (TX_FPS) from a0 (s) on, at fps: each the max or mean of the frames around
+    its moment."""
+    k = max(TX_FPS // fps, 1)
+    s = int(round(a0 * TX_FPS)) - k // 2
+    B = M[np.clip(np.arange(s, s + n * k), 0, len(M) - 1)].reshape(n, k, -1)
+    return B.max(axis=1) if how == "max" else B.mean(axis=1)
+
+
+def _scaled(x, floor):
+    norm = np.linalg.norm(x, axis=1, keepdims=True)
+    return (x / np.maximum(norm, floor)).astype(np.float32)
+
+
+def _tx_combine(sounding, starting, floor):
+    return np.hstack([TX_LEVEL_W * _scaled(sounding, floor), FLUX_W * _scaled(starting, floor)]) \
+        / np.hypot(TX_LEVEL_W, FLUX_W)
+
+
+def heard_features(heard, a0, n, fps):
+    """n frames (fps) of a transcription from a0 (s) on, as audio_features has the recording: which keys sound (the
+    frame output, averaged) and which just started (the onset output, its peak)."""
+    sounding = np.maximum(_tx_pool(heard.frame, a0, n, fps, "mean") - TX_FLOOR, 0)
+    starting = np.maximum(_tx_pool(heard.onset, a0, n, fps, "max") - TX_FLOOR, 0)
+    return _tx_combine(sounding, starting, TX_AUDIO_NORM)
+
+
+def roll_features(notes, fps, length):
+    """What a transcription of the MIDI's notes would be (heard_features): its piano roll - ringing on a little after
+    each note-off - and its onsets (blurred by a frame or two at 50 fps)."""
+    n = int(length * fps) + 2
+    sounding = np.zeros((n, 88), np.float32)
+    starting = np.zeros((n, 88), np.float32)
+    tail = TX_TAIL * np.exp(-np.arange(1, int(0.4 * fps) + 1) / (0.15 * fps))
+    ker = ((-2, 0.2), (-1, 0.6), (0, 1.0), (1, 0.6), (2, 0.2)) if fps >= 50 else ((0, 1.0),)
+    for pitch, start, end, *_ in notes:
+        b = int(pitch) - 21
+        if not 0 <= b < 88:
+            continue
+        a = min(int(round(start * fps)), n - 1)
+        e = min(max(int(round(end * fps)), a + 1), n - 1)
+        sounding[a:e + 1, b] = 1.0
+        t = min(e + 1 + len(tail), n)
+        sounding[e + 1:t, b] = np.maximum(sounding[e + 1:t, b], tail[:t - e - 1])
+        for d, w in ker:
+            if 0 <= a + d < n:
+                starting[a + d, b] = max(starting[a + d, b], w)
+    return _tx_combine(sounding, starting, 1.0)
+
+
+def _heard_spectra(heard, a0, dur):
+    """What `_refine_heard` looks at: the heard onsets (s from a0, pitch) of the music's stretch and how sure the
+    model is of each (its onset output there)."""
+    nt = np.asarray(heard.notes, float).reshape(-1, 2)
+    keep = (nt[:, 0] >= a0 - 0.5) & (nt[:, 0] <= a0 + dur + 0.5)
+    tn = nt[keep].copy()
+    i = np.clip(np.round(tn[:, 0] * TX_FPS).astype(int), 0, len(heard.onset) - 1)
+    sure = heard.onset[i, np.clip(tn[:, 1].astype(int) - 21, 0, 87)] if len(heard.onset) else np.zeros(len(tn))
+    tn[:, 0] -= a0 + TX_LAG
+    return {"heard": True, "notes": tn, "sure": np.asarray(sure, float), "dur": dur}
+
+
+def _refine_heard(spec, notes, onsets, est, rolls=(), reach=True):
+    """`_refine` on a transcription: every event's candidates are the moments where heard onsets of its own pitches
+    gather (within TX_TOGETHER), each as strong as the share of its pitches heard starting there (how sure, up to
+    TX_SURE); the Viterbi passes of `_refine` keep them in order (events written TX_CLOSE apart at least TX_MIN_GAP);
+    then each onset takes its own pitches' heard onsets right there (TX_OWN). -> (times, strength, clarity), strength
+    on `_refine`'s scale (ATTACK_FULL: every pitch heard)."""
+    tn = spec["notes"]
+    by_p = {}
+    for p in np.unique(tn[:, 1]).astype(int):
+        sel = tn[:, 1] == p
+        o = np.argsort(tn[sel, 0])
+        by_p[int(p)] = (tn[sel, 0][o], np.minimum(spec["sure"][sel][o] / TX_SURE, 1.0))
+    by_time = {}
+    for p, s, *_ in notes:
+        by_time.setdefault(round(s, 4), []).append(int(p))
+    first, last = _events(onsets, rolls)
+    room = _room(onsets, first, last)
+    n = len(onsets)
+    last_chord = onsets[-1] - FINAL_EVENT
+    heads = np.nonzero(first == np.arange(n))[0]
+    cands = [None] * n
+    for g in heads:
+        e = est[g]
+        win = float(np.clip(SNAP_SPARSE * room[g], SNAP_WINDOW, SNAP_MAX))
+        far = spec["dur"] - e if reach and onsets[g] >= last_chord else win
+        votes, who, sure, keys = [], [], [], 0
+        for k in range(g, last[g] + 1):
+            lag = onsets[k] - onsets[g]
+            for p in sorted(set(by_time.get(round(onsets[k], 4), ()))):
+                keys += 1
+                if p not in by_p:
+                    continue
+                t, w = by_p[p]
+                i0 = np.searchsorted(t, e - win + lag)
+                i1 = np.searchsorted(t, e + max(win, far) + lag)
+                votes += (t[i0:i1] - lag).tolist()
+                sure += w[i0:i1].tolist()
+                who += [keys] * (i1 - i0)
+        ts, st = [e], [0.0]                              # (the DTW's estimate: no evidence for it)
+        if votes:
+            o = np.argsort(votes)
+            v, wh, su = np.asarray(votes)[o], np.asarray(who)[o], np.asarray(sure)[o]
+            i = 0
+            while i < len(v):
+                j = i
+                while j + 1 < len(v) and v[j + 1] - v[i] <= TX_TOGETHER:
+                    j += 1
+                best = {}
+                for key, s_ in zip(wh[i:j + 1], su[i:j + 1]):
+                    best[key] = max(best.get(key, 0.0), s_)
+                ts.append(float(np.median(v[i:j + 1])))
+                st.append(TX_STRENGTH * sum(best.values()) / max(keys, 1))
+                i = j + 1
+        o = np.argsort(ts)
+        cands[g] = (np.asarray(ts)[o], np.asarray(st)[o])
+
+    def worth(k, centre, cost):
+        tk, sk = cands[k]
+        if not cost or onsets[k] >= last_chord:
+            return sk
+        return sk - cost * np.maximum(np.abs(tk - centre) - SNAP_DIST_FREE, 0) / 0.1
+
+    def viterbi(centres, cost):
+        score = [worth(heads[0], centres[0], cost).copy()]
+        back = []
+        for i, (h, k) in enumerate(zip(heads[:-1], heads[1:])):
+            tk, _ = cands[k]
+            sk = worth(k, centres[i + 1], cost)
+            tp, _ = cands[h]
+            d_est = max(est[k] - est[h], 1e-3)
+            dt = tk[:, None] - tp[None, :]
+            ratio = np.abs(np.log(np.maximum(dt, 1e-3) / d_est))
+            pen = SNAP_RATIO_COST * np.maximum(ratio - np.log(SNAP_FREE_RATIO), 0)
+            gap = TX_MIN_GAP if onsets[k] - onsets[last[h]] >= TX_CLOSE else 0.0
+            pen = np.where(dt < gap, 1e3, pen)
+            tot = score[-1][None, :] - pen
+            j = np.argmax(tot, axis=1)
+            score.append(sk + tot[np.arange(len(tk)), j])
+            back.append(j)
+        pick = [int(np.argmax(score[-1]))]
+        for i in range(len(heads) - 2, -1, -1):
+            pick.append(int(back[i][pick[-1]]))
+        return pick[::-1]
+    pick = viterbi(est[heads], SNAP_DIST_COST)
+    if SNAP_CONSENSUS and len(heads) > 2:
+        moved = np.array([cands[h][0][j] for h, j in zip(heads, pick)]) - est[heads]
+        w = SNAP_CONSENSUS
+        padded = np.r_[np.full(w, np.nan), moved, np.full(w, np.nan)]
+        either_side = np.r_[np.arange(w), np.arange(w + 1, 2 * w + 1)]
+        near = np.nanmedian(padded[np.arange(len(heads))[:, None] + either_side], axis=1)
+        pick = viterbi(est[heads] + near, SNAP_CONSENSUS_COST)
+    final = np.zeros(n)
+    strength = np.zeros(n)
+    for h, j in zip(heads, pick):
+        t0, s0 = cands[h][0][j], cands[h][1][j]
+        for k in range(h, last[h] + 1):
+            tk = t0 + onsets[k] - onsets[h]
+            own = []
+            if s0 > 0:
+                for p in set(by_time.get(round(onsets[k], 4), ())):
+                    if p in by_p:
+                        t = by_p[p][0]
+                        i = np.searchsorted(t, tk - TX_OWN)
+                        while i < len(t) and t[i] <= tk + TX_OWN:
+                            own.append(t[i])
+                            i += 1
+            final[k] = float(np.median(own)) if own else tk
+            strength[k] = ATTACK_FULL * s0 / TX_STRENGTH
+    return final, strength, np.zeros(n)
+
+
+def heard_attacks(heard, merge=0.015):
+    """The recording's attacks for dragged notes to snap to, from its transcription: every heard onset (s), those
+    closer than `merge` one moment."""
+    t = np.sort(np.asarray(heard.onset_times(), float)) - TX_LAG
+    if not len(t):
+        return t
+    return t[np.r_[True, np.diff(t) > merge]]
+
+
 # ------------------------------------------------------------------------------------ attacks (snapping)
 def attacks_from(spec, a0=0.0):
     """Times (s in the recording; the spectra start at `a0`) where something is struck: peaks of the broadband
@@ -1009,17 +1279,30 @@ def notes_of(columns):
     return [(a, b, max(c, b + 0.02)) for a, b, c in zip(p, s, e)]
 
 
-def sync_job(path, columns):
+def sync_job(path, columns, heard=False, fetch=False, progress=None):
     """
     The worker's job: the recording at `path` decoded, the notes ({pitch, start, end (s), tick} columns) aligned
     to it, its attacks found. A dict of plain arrays: `ticks` (the first tick of each onset), `nominal` (its
     seconds in the MIDI), `actual` (in the recording), `confidence` (0..1 each), `overall`, `attacks` (s),
-    `length` (the recording's, s), `snapped` (the share of onsets moved onto an attack).
+    `length` (the recording's, s), `snapped` (the share of onsets moved onto an attack), `heard`.
+    `heard`: the recording is transcribed first (transcriber.heard: kept from before, or worked out - the model
+    downloaded first if `fetch`) and the notes synced to that. `progress`: a jobs.Progress's path - the stages
+    ("download", "transcribe", "sync") reported to it; the job stops (transcriber.Cancelled) once it's gone.
     """
+    tick = None
+    if progress:
+        from .jobs import Progress
+        tick = Progress(progress)
     y = decode_audio(path)
+    tx = None
+    if heard:
+        from . import transcriber
+        tx = transcriber.heard(path, tick.report if tick else None, tick.cancelled if tick else None, fetch)
+        if tick:
+            tick.report("sync", 0.0)
     notes = notes_of(columns)
     spec = {}
-    al = align(notes, y, spectra_out=spec)
+    al = align(notes, y, spectra_out=spec, heard=tx)
     # each onset's tick: the first of the notes that start then (rounded as `align` rounds them: 0.1 ms after the
     # first note)
     start = np.asarray(columns["start"], float)
@@ -1030,9 +1313,9 @@ def sync_job(path, columns):
     onset_ticks = ticks[first]
     if len(onset_ticks) != len(al.actual):              # (can't be: the same notes, rounded the same way)
         raise SyncError("the notes' onsets couldn't be matched up again")
-    att = attacks_from(spec, spec.get("a0", 0.0))
+    att = attacks_from(spec, spec.get("a0", 0.0)) if tx is None else heard_attacks(tx)
     del spec
     return {"ticks": onset_ticks, "nominal": np.asarray(al.nominal, float), "actual": np.asarray(al.actual, float),
             "confidence": np.asarray(al.confidence, float), "overall": float(al.overall),
             "attacks": np.asarray(att, float), "length": len(y) / SR,
-            "snapped": float(np.mean(np.abs(al.shifts) > 0.001)) if len(al.shifts) else 0.0}
+            "snapped": float(np.mean(np.abs(al.shifts) > 0.001)) if len(al.shifts) else 0.0, "heard": tx is not None}

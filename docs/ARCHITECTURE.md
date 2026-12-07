@@ -1212,7 +1212,9 @@ changes.
   whole, fine at 50 within 1.5 s of it (open end; the final chord free to ring on, or to come after a pause:
   aligned again up to it if that fits better). Each onset is then snapped to an attack of its own pitches
   (`_refine`: per-pitch flux peaks around the estimate, a Viterbi keeping their order and spacing, scale runs
-  re-timed as one curve). The reference's rolled chords are one event; a performance's MIDI has chords played a
+  re-timed as one curve). A recording made from the MIDI (rendered, or recorded with it) keeps the MIDI's own
+  timing, and its onsets show it: few stray from a line through their neighbours (`steady_line`); there an onset
+  snapped off its line goes back on it (below). The reference's rolled chords are one event; a performance's MIDI has chords played a
   few hundredths apart everywhere, so those are one too (`chord_rolls`: onsets 35 ms or less apart, the whole
   no wider than 100 ms). Confidence per onset from four kinds of evidence (attack 0.40, match 0.35, steady
   0.15, snap 0.10); overall `1 - 0.4 * mean doubt - 1.2 * share lost (< 0.4)`, times `clip((mean - 0.3) / 0.45)`.
@@ -1261,16 +1263,17 @@ changes.
   | MIDI | onsets | bias ms | median | p90 | p95 | p99 | > 50 ms | > 100 ms | > 250 ms |
   |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
   | TARGET before | 249,396 | +14.2 | 15.7 | 50 | 75 | 216 | 9.97% | 3.41% | 0.77% |
-  | TARGET now | | -0.2 | 10.1 | 30 | 44 | 86 | 3.79% | 0.71% | 0.12% |
+  | TARGET tuned | | -0.2 | 10.1 | 30 | 44 | 86 | 3.79% | 0.71% | 0.12% |
+  | TARGET now (made from the MIDI, below) | | -0.2 | 9.5 | 25 | 35 | 51 | 1.10% | 0.04% | 0.02% |
   | RAW before | 120,329 | +11.1 | 14.9 | 73 | 144 | 448 | 13.98% | 7.33% | 2.57% |
   | RAW now | | -3.5 | 11.3 | 55 | 123 | 441 | 10.83% | 5.89% | 2.29% |
   | imposed before | 126,145 | +11.7 | 15.6 | 102 | 310 | 211,986 | 16.65% | 10.12% | 5.65% |
   | imposed now | | -3.4 | 11.4 | 53 | 113 | 527 | 10.60% | 5.54% | 2.28% |
 
   TARGET > 100 ms by render (Pianoteq, compressed, VI Labs, compressed) 3.41, 3.02, 3.41, 3.63% -> 0.78, 0.65,
-  0.74, 0.61%; RAW 6.82, 7.28, 7.06, 8.51% -> 5.95, 6.62, 5.22, 6.23%. The worst imposed onset 280 s -> 12.5 s.
-  Overall confidence as it was (TARGET lowest 86.0 -> 86.6%, median 92.7 -> 92.8%; RAW lowest 76.6 -> 77.1%, median
-  90.6 -> 90.9%: none rejected). Onsets under 50% sure are 5% of them and hold 18-19% of the errors over 100 ms. The
+  0.74, 0.61% tuned -> 0.01, 0.01, 0.09, 0.06% now; RAW 6.82, 7.28, 7.06, 8.51% -> 5.95, 6.62, 5.22, 6.23%. The worst
+  imposed onset 280 s -> 12.5 s. Overall confidence as it was (TARGET lowest 86.0 -> 86.7%, median 92.7 -> 92.9%; RAW
+  lowest 76.6 -> 77.1%, median 90.6 -> 90.9%: none rejected). Onsets under 50% sure are 5% of them and hold 18-19% of the errors over 100 ms. The
   changes, each measured on a screening set (one Pianoteq and one VI Labs render a piece, neither compressed;
   > 100 ms):
   - `ATTACK_LAG` 15 -> 0 ms (above): TARGET median 15.0 -> 10.7 ms, bias +13.5 -> -1.5 ms, the tails as they were.
@@ -1291,6 +1294,21 @@ changes.
     next one's began - no path through, the NaNs papered over by `_fill`: every onset of the imposed Un Sospiro on VI
     Labs went a median 169 s late (up to 280 s) at 91-92% confidence. Each row's window now reaches the next one's
     first column, and a path that still breaks off isn't taken (`test_a_long_final_chord_after_a_pause_is_found`).
+  - A recording made from the MIDI (`steady_line`, `STEADY_*`, 2026-12-07): rendered from it or recorded with it, it
+    keeps the MIDI's own timing - every onset on a line through its neighbours (6 s either side; least squares, then
+    again without the points over 30 ms off). Of the TARGETs' onsets 1.5-14% (median 3.6%) stray more than 50 ms
+    from their lines, of the RAWs' and imposed ones' 62-85%: under 25% the recording counts as made from the MIDI,
+    and there an onset that strays goes back on its line if the attack search moved it more than 30 ms (81% of the
+    TARGETs' errors over 100 ms were such snaps; moving the DTW's own strays too fixed little and made more onsets
+    worse). All 51 TARGET syncs were taken for made from their MIDI, no RAW or imposed one: TARGET > 100 ms 0.71 ->
+    0.04%, > 50 ms 3.79 -> 1.10%, median 10.1 -> 9.5 ms (7,257 onsets moved: 7,151 better by 20 ms or more, 59 worse),
+    the RAWs and imposed ones unchanged; a 24-minute piece 20 -> 21 s (its confidence judged again). The check is what
+    makes it safe: put on their lines whatever the recording, the RAWs' onsets would go from 5.9% over 100 ms to 25%
+    (lines 2 s either side) or 41% (4 s) - a performance's own timing isn't a line (a quarter of the RAWs' true
+    onsets lie 50 ms or more off the line through the second either side), nor are the tests' synthetic
+    performances (81-89% of their onsets stray) or made-up ones with their own tempo and timing (49-77%). Snapping
+    settings chosen by case instead gain nothing: the RAWs' best on the screening set (the distance cost at 0.5:
+    5.55%, 1.0: 5.56%; the consensus 2 wide: 5.49%) are the ones in use.
   - Tried and left: the distance cost at 0.5, 2 or 4 (the TARGETs gain, the RAWs lose: their notes lie where the DTW
     can't quite say) or free to 80-100 ms; the consensus dearer (6 at 4.0: TARGET 0.59%, RAW 6.02%; 12 at 3.0) or
     cheaper (6 at 1.0, all 51 renders: TARGET 0.87%, no better than none); `PENALTY` 0.2 or 0.45 (0.45: TARGET 0.59%,
@@ -1306,23 +1324,149 @@ changes.
     skips (the Moonlight's 3rd movement, up to 12.5 s); the Presto of Chopin's 2nd sonata, where Impose's pairing
     slips a bar (the truth is doubtful). Where the DTW is off for a moment the right snap is a long one, so the
     distance cost costs a little there: Un Sospiro's RAW 6.7 -> 7.2% and Scriabin's 5th sonata's 9.9 -> 10.2% over
-    100 ms before the consensus. In the TARGETs: Ocean's arpeggio groups snapped a pattern early together, and the
-    Appassionata's last pp chord after the fermata on VI Labs, 2.1 s early (1.7 s before).
+    100 ms before the consensus. In the TARGETs 108 onsets over 100 ms (80 of them the Appassionata's), where the
+    DTW put them itself: on VI Labs it squeezed the Appassionata's last bars, their onsets 0.8-2.1 s early on a line
+    of their own (nothing strays), the last pp chord after the fermata the furthest (1.7 s before the tuning).
 
   | piece (renders) | TARGET median ms | TARGET > 100 ms | RAW median ms | RAW > 100 ms |
   |---|---:|---:|---:|---:|
-  | Beethoven Appassionata, MAESTRO (4) | 14.7 -> 9.6 | 4.27 -> 0.94% | 14.0 -> 11.4 | 9.89 -> 8.98% |
-  | Beethoven Moonlight Sonata, Kunst der Fuge (3) | 15.1 -> 9.8 | 2.50 -> 0.45% | 13.9 -> 10.5 | 8.59 -> 6.73% |
-  | Chopin Ballade 1, self-made (3) | 12.4 -> 9.2 | 1.04 -> 0.12% | 10.4 -> 9.9 | 2.88 -> 2.31% |
-  | Chopin Ocean, self-made (5) | 23.9 -> 10.8 | 7.74 -> 1.65% | 20.5 -> 9.6 | 11.39 -> 6.12% |
-  | Chopin Prelude 24, self-made (7) | 19.5 -> 10.6 | 4.56 -> 1.09% | 20.9 -> 12.0 | 10.52 -> 5.65% |
-  | Chopin Revolutionary, self-made (5) | 20.9 -> 10.4 | 5.49 -> 1.48% | 21.2 -> 11.3 | 7.58 -> 4.75% |
-  | Chopin Sonata 2, MAESTRO (4) | 17.0 -> 10.0 | 3.72 -> 0.75% | 13.1 -> 10.2 | 6.84 -> 5.20% |
-  | Debussy Images Book 1, MAESTRO (3) | 10.7 -> 12.2 | 2.22 -> 0.39% | 14.1 -> 15.1 | 5.03 -> 3.08% |
-  | Liszt Un Sospiro, self-made (7) | 16.3 -> 9.0 | 1.88 -> 0.37% | 16.9 -> 10.2 | 6.68 -> 7.32% |
-  | Scriabin Fantasy Op 28, MAESTRO (3) | 16.6 -> 10.6 | 3.57 -> 0.88% | 15.3 -> 11.7 | 8.21 -> 7.23% |
-  | Scriabin Sonata 2, MAESTRO (3) | 15.2 -> 11.0 | 1.38 -> 0.23% | 13.7 -> 11.1 | 3.09 -> 2.18% |
-  | Scriabin Sonata 5, MAESTRO (4) | 13.8 -> 9.5 | 3.97 -> 0.77% | 12.8 -> 11.3 | 9.90 -> 10.44% |
+  | Beethoven Appassionata, MAESTRO (4) | 14.7 -> 9.2 | 4.27 -> 0.32% | 14.0 -> 11.4 | 9.89 -> 8.98% |
+  | Beethoven Moonlight Sonata, Kunst der Fuge (3) | 15.1 -> 9.5 | 2.50 -> 0.01% | 13.9 -> 10.5 | 8.59 -> 6.73% |
+  | Chopin Ballade 1, self-made (3) | 12.4 -> 9.0 | 1.04 -> 0.00% | 10.4 -> 9.9 | 2.88 -> 2.31% |
+  | Chopin Ocean, self-made (5) | 23.9 -> 9.3 | 7.74 -> 0.02% | 20.5 -> 9.6 | 11.39 -> 6.12% |
+  | Chopin Prelude 24, self-made (7) | 19.5 -> 9.7 | 4.56 -> 0.15% | 20.9 -> 12.0 | 10.52 -> 5.65% |
+  | Chopin Revolutionary, self-made (5) | 20.9 -> 9.4 | 5.49 -> 0.01% | 21.2 -> 11.3 | 7.58 -> 4.75% |
+  | Chopin Sonata 2, MAESTRO (4) | 17.0 -> 9.3 | 3.72 -> 0.01% | 13.1 -> 10.2 | 6.84 -> 5.20% |
+  | Debussy Images Book 1, MAESTRO (3) | 10.7 -> 11.5 | 2.22 -> 0.00% | 14.1 -> 15.1 | 5.03 -> 3.08% |
+  | Liszt Un Sospiro, self-made (7) | 16.3 -> 8.6 | 1.88 -> 0.01% | 16.9 -> 10.2 | 6.68 -> 7.32% |
+  | Scriabin Fantasy Op 28, MAESTRO (3) | 16.6 -> 9.6 | 3.57 -> 0.03% | 15.3 -> 11.7 | 8.21 -> 7.23% |
+  | Scriabin Sonata 2, MAESTRO (3) | 15.2 -> 10.6 | 1.38 -> 0.00% | 13.7 -> 11.1 | 3.09 -> 2.18% |
+  | Scriabin Sonata 5, MAESTRO (4) | 13.8 -> 8.9 | 3.97 -> 0.00% | 12.8 -> 11.3 | 9.90 -> 10.44% |
+- Transcribed first (`miditool/transcriber.py`, `align(..., heard=)`, 2026-12-07): Sync… asks how to listen -
+  Transcribe or Quick (the way chosen last is the default: app setting `sync_heard`). Quick is all of the above.
+  Transcribe has a neural network hear which notes the piano plays first - the MIDI predicted from the sound - and
+  syncs the MIDI to that: on the rendered pairs the RAWs' onsets over 100 ms 5.89 -> 1.85% (over 250 ms 2.29 ->
+  0.56%, median 11.3 -> 3.7 ms), the TARGETs' over 50 ms 1.10 -> 0.11% - for about a minute per 10 minutes of
+  recording the first time (kept: seconds after that).
+  - The model: Kong et al.'s high-resolution piano transcription (IEEE/ACM TASLP 29, 2021), its note model
+    (`Regress_onset_offset_frame_velocity_CRNN`) as Kong's `piano_transcription_inference` (MIT) defines it: a
+    log-mel spectrogram (16 kHz, 2048-sample Hann window, 160 hop: 100 frames a second, 229 bins), four acoustic
+    models (frames, onset regression, offset regression, velocity: four conv blocks of two 3x3 convolutions,
+    48-128 channels, each block halving the bins; fc5 to 768; two bidirectional GRU layers of 256; 88 outputs),
+    then the onsets conditioned on the velocities and the frames on the onsets and offsets (a GRU each). Its
+    checkpoint (Zenodo record 4034264, CC BY 4.0, 172 MB, trained on MAESTRO) isn't bundled: the editor asks
+    before downloading it (`ask_model`: its size, source and folder; "Quick sync instead"), into
+    `paths.cache_dir()`'s `models` - beside the data from source or portable, `%LOCALAPPDATA%\Hand-thesia`
+    compiled (not roaming with the settings; where the .exe unpacks itself too) -, streamed to a .part file, its
+    MD5 checked before it's moved into place; one that won't read is deleted (downloaded again next time).
+  - No PyTorch: the checkpoint is a legacy `torch.save` pickle, read by `read_checkpoint` with an unpickler that
+    knows only `OrderedDict`, `torch._utils._rebuild_tensor_v2` and the torch storage types (stand-ins made from
+    the bytes after the pickle; persistent ids must be storages) - anything else is refused, nothing in it runs -,
+    and only the note model's tensors read (the pedal model's skipped). The network in numpy (`NoteModel`): batch
+    norms folded into the weights - the package passes `BatchNorm2d` its momentum, 0.01, where eps goes, so bn0's
+    and the conv blocks' eps is 0.01 (bn5's 1e-5; the first port missed it: outputs up to 0.99 off) -; each 3x3
+    convolution one matmul (the input's three frequency-shifted copies side by side against all nine taps, the
+    time taps' shares added a row apart); the four blocks streamed through 256 frames at a time (8 either side
+    for context), scratch arrays kept from chunk to chunk; the pooling's halving folded into the next weights; the
+    acoustic models' convolutions in four threads; the GRUs of all models and directions stepped side by side.
+    The same outputs as PyTorch's to 7e-5. The recording goes through in 20 s pieces that overlap 2.5 s either
+    side (the middle 15 s of each kept), four at a time (a GRU step costs the same for one or four).
+  - Speed (8-core desktop): median 8.9x real time (8.6x over the 51 renders: 7 hours in 49 minutes) - a 10-minute
+    recording in about 70 s -, at below-normal priority
+    (the window keeps its frame rate). PyTorch with the same pieces and batches 6.7-8.8x, the package as it comes
+    (10 s pieces, one at a time) 2.5x. A first try in numpy took 11.7 s where PyTorch took 6.8; the single matmul,
+    the streaming and the threads brought it to 6.3 s.
+  - The onsets heard (`onsets_from`): the onset regression's peaks over 0.3 that it rises to and falls from for two
+    frames either side, placed between frames by their neighbours, as the package picks them - every one a note
+    (no offsets needed). Against the package's own transcriptions of the 51 renders (soxr-resampled from the
+    22,050 Hz decode, 10 s pieces): F1 99.1-99.2%, the matched onsets 0.22-0.25 ms apart (median); synced to
+    either, the screening set's results are the same onset for onset.
+  - Kept (`cache_path`: by the recording's path, size and modification time and the model's MD5): the outputs to
+    1/255, a byte each - nearly all of them next to nothing, and below `TX_FLOOR` they count for nothing anyway -,
+    a 10-minute recording's in about 1 MB (float16: 14 MB); 100 recordings or 256 MB, the least recently used
+    going first. A transcription comes back as kept even the first time (`kept`), so syncing to it again gives the
+    same result - and takes seconds.
+  - The job (`sync_job(..., heard=True)`) reports its stages - download, transcribe, sync - to a file the editor
+    made (`jobs.Progress`): the busy box shows a bar, the share done and an estimate of the time left (as long
+    again as the stage took so far, for what's left). Esc (or leaving, or closing the window) deletes the file;
+    the job, finding it gone before its next four pieces, stops (`transcriber.Cancelled`).
+  - Synced to the transcription: the DTW (coarse and fine as above) matches which keys sound - the frame output,
+    averaged over each DTW frame - and which just started - the onset output, its peak -, both less `TX_FLOOR`
+    0.05 (`heard_features`), against the MIDI's piano roll, ringing on at `TX_TAIL` 0.6 after a note-off and
+    dying away, and its onsets, blurred by a frame or two at 50 fps (`roll_features`); "sounds" weighs
+    `TX_LEVEL_W` 0.35 against "started"'s 1.0, a frame scaled to full size from `TX_AUDIO_NORM` 0.5 on. Then each
+    onset (`_refine_heard`): its candidates are the moments its own pitches' heard onsets gather (within
+    `TX_TOGETHER` 50 ms), as strong as the share of its pitches heard there (each in full from `TX_SURE` 0.6
+    sure); `_refine`'s Viterbi passes keep them in order (`TX_MIN_GAP` 12 ms apart unless written within
+    `TX_CLOSE` 0.1 s of each other), and its distance cost and consensus as for Quick; then each onset takes the
+    median of its own pitches' heard onsets within `TX_OWN` 50 ms of there. `TX_LAG` 2.5 ms: the model hears
+    onsets 2-3 ms late on the rendered pairs. The recording's attacks (for dragged notes to snap to) are the
+    heard onsets, those within 15 ms one. A recording made from the MIDI (`steady_line`) and the confidence go as
+    for Quick.
+  - On the rendered pairs (as above; the transcriptions the app's own, at the precision it keeps them), every
+    scored onset of the 51 renders, Quick -> Transcribe:
+
+    | MIDI | onsets | bias ms | median | p90 | p95 | p99 | > 50 ms | > 100 ms | > 250 ms |
+    |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+    | TARGET Quick | 249,396 | -0.2 | 9.5 | 25 | 35 | 51 | 1.10% | 0.04% | 0.02% |
+    | TARGET Transcribe | | -1.9 | 3.6 | 11 | 14 | 24 | 0.11% | 0.02% | 0.00% |
+    | RAW Quick | 120,329 | -3.5 | 11.3 | 55 | 123 | 441 | 10.83% | 5.89% | 2.29% |
+    | RAW Transcribe | | -1.9 | 3.7 | 14 | 29 | 154 | 3.40% | 1.85% | 0.56% |
+    | imposed Quick | 126,145 | -3.4 | 11.4 | 53 | 113 | 527 | 10.60% | 5.54% | 2.28% |
+    | imposed Transcribe | | -1.9 | 3.8 | 15 | 33 | 178 | 3.74% | 2.00% | 0.75% |
+
+    Better in every piece (the medians, RAW > 100 ms, TARGET > 50 ms). The TARGETs' onsets over 100 ms, 0.04 ->
+    0.02% in all, are a few more in two places: 33 in the first 6 s of Scriabin's 5th sonata (0.00 -> 0.11%; on the
+    two Pianoteq renders, low in the bass, most of them flagged unsure) and 3 of one passage of the Moonlight
+    (0.01 -> 0.02%).
+
+    | piece (renders) | TARGET median ms | TARGET > 50 ms | RAW median ms | RAW > 100 ms |
+    |---|---:|---:|---:|---:|
+    | Beethoven Appassionata, MAESTRO (4) | 9.2 -> 4.6 | 1.40 -> 0.09% | 11.4 -> 4.7 | 8.98 -> 3.33% |
+    | Beethoven Moonlight Sonata, Kunst der Fuge (3) | 9.5 -> 2.7 | 1.11 -> 0.06% | 10.5 -> 2.3 | 6.73 -> 1.27% |
+    | Chopin Ballade 1, self-made (3) | 9.0 -> 2.6 | 0.32 -> 0.00% | 9.9 -> 2.3 | 2.31 -> 0.61% |
+    | Chopin Ocean, self-made (5) | 9.3 -> 3.6 | 2.22 -> 0.50% | 9.6 -> 3.1 | 6.12 -> 0.46% |
+    | Chopin Prelude 24, self-made (7) | 9.7 -> 2.7 | 2.13 -> 0.05% | 12.0 -> 2.7 | 5.65 -> 2.17% |
+    | Chopin Revolutionary, self-made (5) | 9.4 -> 2.9 | 2.47 -> 0.18% | 11.3 -> 3.0 | 4.75 -> 0.42% |
+    | Chopin Sonata 2, MAESTRO (4) | 9.3 -> 3.3 | 1.15 -> 0.06% | 10.2 -> 3.1 | 5.20 -> 2.60% |
+    | Debussy Images Book 1, MAESTRO (3) | 11.5 -> 4.8 | 0.31 -> 0.08% | 15.1 -> 5.8 | 3.08 -> 1.33% |
+    | Liszt Un Sospiro, self-made (7) | 8.6 -> 2.5 | 0.72 -> 0.06% | 10.2 -> 2.5 | 7.32 -> 1.85% |
+    | Scriabin Fantasy Op 28, MAESTRO (3) | 9.6 -> 3.6 | 1.11 -> 0.08% | 11.7 -> 3.8 | 7.23 -> 2.82% |
+    | Scriabin Sonata 2, MAESTRO (3) | 10.6 -> 4.9 | 0.84 -> 0.04% | 11.1 -> 4.8 | 2.18 -> 0.97% |
+    | Scriabin Sonata 5, MAESTRO (4) | 8.9 -> 4.6 | 0.86 -> 0.22% | 11.3 -> 5.1 | 10.44 -> 2.92% |
+
+    By render (RAW > 100 ms; Pianoteq, compressed, VI Labs, compressed): 5.95, 6.62, 5.22, 6.23% -> 1.62, 2.52,
+    1.74, 2.08%. The heavily compressed renders are the hardest for the model (note F1 against the TARGET 85%, 93%
+    on the others). Six of the pieces are MAESTRO performances, which the model was trained on (their piano's
+    recordings, not these renders); the other pieces gain more (RAW > 100 ms: the MAESTRO ones 5.96 -> 2.27%, the
+    self-made 5.58 -> 1.23%, the Moonlight 6.73 -> 1.27%).
+  - What's left is mostly what a time map can't say or the truth can't tell: hands played in another order than
+    written, trills and repeated figures with another number of notes, and the Presto of Chopin's 2nd sonata
+    (both syncs agree with each other there, not with Impose's pairing).
+  - The confidence needed no new calibration: the overall per file TARGET lowest 0.867 -> 0.795, median 0.929 ->
+    0.954, RAW lowest 0.771 -> 0.821, median 0.909 -> 0.936 (none of the 51 under `REJECT_BELOW` either way);
+    fewer onsets flagged unsure (under 0.6: TARGET 8.5 -> 5.1%, RAW 10.6 -> 8.1%); of the RAWs' onsets off by more
+    than 100 ms it flags 25% (Quick 28%), and of the onsets it flags 10% are that far off (Quick 19%: there are
+    fewer).
+  - Other music (each piece's TARGET synced to a render of the next piece, 12 pairs): overall 0-2.4%, half to
+    three quarters of the onsets lost - the spectrum gives 20-71% there, and once more than `REJECT_BELOW`
+    (Chopin's Revolutionary Étude against a render of his 2nd sonata, 71%: Quick would take it).
+  - Tuning (screening set, RAW > 100 ms, from 2.13% with the first settings): "sounds" weighed less (`TX_LEVEL_W`
+    0.5: 1.87%; 1.5: 2.77%), the candidates gathered and each onset taking its own pitches' heard onsets
+    (`TX_TOGETHER`, `TX_OWN` 0.05, `TX_CLOSE` 0.1: p95 36.7 -> 28.5 ms), together 1.73%. Tried and left: the DTW's
+    `PENALTY` 0.2 / 0.45 (2.29 / 1.90%, nothing on top of the rest), `PULL` 0.02 / 0.1, `CORRIDOR` 1.0 / 2.5 s (no
+    change), `SNAP_DIST_COST` 0.5 / 2.0, `SNAP_WINDOW` 0.35 / 0.8 s, no consensus, `TX_FLOOR` 0.1, `TX_TAIL` 0 /
+    1.0, `TX_AUDIO_NORM` 0.25 / 1.0, `TX_TOGETHER` 25 ms, `TX_CLOSE` 0.05 / 0.15 s, onsets missing from the
+    transcription filled in between heard neighbours, and an onset heard the other way round from its neighbour
+    put next to it (both a little worse).
+  - Tests (`tests/test_miditool_transcriber.py`, no model, no data): a tiny network of the same shape (random
+    weights) written out plainly - PyTorch's definitions, convolutions by their nine taps, GRUs step by step - and
+    saved as a legacy checkpoint, against `NoteModel` read from it (also in chunks of 16 frames, and threaded);
+    the checkpoint reader refusing code, other storages and damage; onsets against the package's loops; a long
+    recording's pieces; the cache; the download (MD5, cancelling, offline). The sync on a transcription of the
+    tests' synthetic recordings (`sync_support.heard_of`: triangle onset peaks where the notes start): every onset
+    2.5 ms early (`TX_LAG`), overall 100%; other music 0% (Quick: 21% there), and so is a recording in which no
+    piano is heard at all.
 - Below `REJECT_BELOW` 65%: "Not similar enough", with its percentage; nothing is changed or kept. Otherwise
   "Sync complete" in the reference's words - "Audio synced with xx% confidence!", then few (over 95%), some
   (85-95%) or many (under 85%) adjustments to make - and the review opens.

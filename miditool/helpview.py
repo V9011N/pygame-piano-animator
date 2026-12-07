@@ -65,6 +65,7 @@ SECTIONS = [
     ]),
     ("Sync to a recording", [
         ("Sync…", "fit the timing to an audio file of this music"),
+        ("Transcribe / Quick", "hear the notes first (exact, slow) or match the sound"),
         ("Waveform", "click or drag to move the cursor; green: sure, red: not"),
         ("◀  ▶", "the stretches the sync is unsure of"),
         ("Tempo map / Move", "how Apply re-times it - one undo step"),

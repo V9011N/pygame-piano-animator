@@ -8,6 +8,9 @@ venv/
 # Your own pianists (saved from the Pianists & hands screen) - personal settings
 pianists/
 
+# Downloaded or worked out, can be had again (paths.cache_dir): the transcription model, recordings' transcriptions
+/cache/
+
 # Previews and exports made along the way
 Claude outputs/
 *.png

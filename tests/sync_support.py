@@ -116,6 +116,22 @@ def document_of(notes, lead=1.0, pedal=True):
     return doc
 
 
+def heard_of(notes, length, sure=0.9):
+    """What the transcriber (miditool.transcriber) would hear in a recording of `notes` (pitch, start, end, velocity;
+    s) `length` s long: each note a peak of the onset output - a triangle five frames either side, its top where the
+    note starts, as the model was trained to give - and its key sounding till it ends."""
+    from miditool import transcriber as tr
+    n = int(np.ceil(length * tr.FPS)) + 1
+    onset = np.zeros((n, tr.KEYS), np.float32)
+    frame = np.zeros_like(onset)
+    f = np.arange(n)
+    for p, s, e, _ in notes:
+        k = int(p) - 21
+        onset[:, k] = np.maximum(onset[:, k], sure * np.clip(1 - np.abs(f - s * tr.FPS) / 5, 0, None))
+        frame[int(s * tr.FPS):int(e * tr.FPS) + 1, k] = 0.95
+    return tr.Heard(onset, frame, tr.onsets_from(onset), length)
+
+
 def columns(doc):
     """What the editor sends aligner.sync_job: the pitched notes' {pitch, start, end (s), tick}."""
     cols = doc.planner_columns()

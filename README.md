@@ -34,9 +34,10 @@ editable by hand.
 - **MIDI Editor** (with fingering): a piano-roll MIDI editor above the keyboard and animated hands (a small
   arrow, or H, hides them). Add, move, resize and delete notes; edit velocities, pedals and tempo
   (ramps, bake) in lanes under the roll; open another file on top or append it; impose a clean
-  "perfect source" on a played file; **sync to a recording** of the same music - its waveform above the
-  notes, coloured by how sure the sync is, then the tempo map rewritten (or the notes moved) to follow it,
-  the recording playing in time with the notes and hands; save projects (.miditool) and open them again from
+  "perfect source" on a played file; **sync to a recording** of the same music - transcribed first by a
+  piano transcription model for the closest timing (downloaded once, 172 MB, when you agree), or matched by
+  its sound in seconds - its waveform above the notes, coloured by how sure the sync is, then the tempo map
+  rewritten (or the notes moved) to follow it, the recording playing in time with the notes and hands; save projects (.miditool) and open them again from
   the main menu (or drop one on the window). Right-click to set hand and finger, finger note by note in
   **sequential mode** (number keys, or M K O ; ' / V D W A LShift), let the planner suggest the rest
   (F shows it; fingering profiles choose how scales, octaves, thirds... are fingered). Exports the
@@ -65,6 +66,14 @@ editable by hand.
 
 The interface typeface is Source Sans Pro by Adobe, under the SIL Open Font License
 (`assets/fonts/OFL.txt`).
+
+Syncing to a recording can transcribe it first with the high-resolution piano transcription model of
+Qiuqiang Kong, Bochen Li, Xuchen Song, Yuan Wan and Yuxuan Wang ("High-resolution piano transcription with
+pedals by regressing onset and offset times", IEEE/ACM Transactions on Audio, Speech, and Language Processing,
+2021), as Kong's `piano_transcription_inference` defines it (MIT licence), run in numpy. Its trained weights
+(Zenodo record 4034264, CC BY 4.0) are not included here: the editor downloads them the first time you choose
+to transcribe, if you agree, into a cache folder (`cache/` beside the code when run from source,
+`%LOCALAPPDATA%\Hand-thesia` for the .exe), where the transcriptions are kept too.
 
 ## Requirements
 
@@ -170,4 +179,5 @@ Benchmarks that need data you download yourself (not in the repository):
 
 The PIG dataset, score PDFs, skin reference images and third-party MIDI files (for example the
 MAESTRO dataset, CC BY-NC-SA 4.0) are not redistributed here; see `.gitignore`. Only three
-small test MIDI files made for this project are tracked.
+small test MIDI files made for this project are tracked. Nor is the piano transcription model (see Credits):
+it's downloaded when you first need it.
