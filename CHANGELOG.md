@@ -3,6 +3,33 @@
 Versions are vYY.MAJOR.MINOR from v26.1.0 (before that, the UTC date and time of the commit,
 v20YY.MM.DD.HHMM). Newest first.
 
+## v26.1.23 - Sync to a recording, MusicXML scores
+- Sync the MIDI Editor to a recording of the same music (Sync… in the top bar; WAV, MP3, FLAC, OGG, M4A and most
+  other formats): the notes are lined up with where the recording plays them. Transcribe has a piano
+  transcription model hear the notes first, for the closest timing - it's downloaded once (172 MB), only if you
+  agree; transcribing takes about a minute per 10 minutes of music on a fast computer, and it's kept, so syncing
+  to the same recording again takes seconds. Quick matches the recording's sound, in seconds. A progress bar
+  shows the time left, and Esc cancels.
+- Nothing changes until you've looked: the recording's waveform runs above the notes, coloured by how sure the
+  sync is, with arrows to step through the unsure stretches. Apply rewrites the tempo map so every note keeps its
+  bar and beat, or moves the notes to where they're played - one undo step. A recording that doesn't match the
+  music closely enough is refused, with nothing changed.
+- Once synced, the recording plays in time with the roll and the hands (Recording switches back to the synth), a
+  dragged note snaps to the recording's attacks (Alt places it freely), Player opens the player with the
+  recording lined up, and projects keep the recording and its sync (Locate… finds a file that has moved).
+- Synced recordings start playing straight away, even long ones, in the player too.
+- MusicXML scores (MuseScore's .mxl, or .musicxml / .xml) open in the player and the MIDI Editor just like MIDI
+  files - from the main menu, dropped on the window, from Recent or the command line. The upper staff goes to the
+  right hand and the lower to the left, the score's finger numbers become its fingering, and its tempo, dynamics
+  and pedal marks are played. Repeats, voltas and D.C. / D.S. jumps are followed, ties joined, grace notes played
+  just before the beat, arpeggiated chords rolled and tremolos played out. The score itself is never changed: the
+  editor saves projects and exports MIDI.
+- A score's trills, mordents and turns are played out (trills from the main note, about 12 notes a second) -
+  unless the score already plays them out in notes, as many MuseScore transcriptions do in a hidden voice. A note
+  doubled in a hidden voice plays once, and a note silenced in the score not at all.
+- Fixed: the MIDI Editor stopping when the mouse was over a note of a file whose track names end in a hidden null
+  character (as many sequencers write them), and video exports now and then coming out two frames short.
+
 ## v26.1.22 - The MIDI Editor
 - The fingering editor is now the MIDI Editor (main menu, E): a full piano-roll MIDI editor. Add, move, resize,
   copy and delete notes; draw velocities, pedals and the tempo in lanes under the roll (tempo ramps, or the tempo

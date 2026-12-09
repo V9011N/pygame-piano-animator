@@ -851,8 +851,36 @@ def save_pig(path: str, notes, fingers) -> int:
 
 
 def load_song(path: str) -> MidiSong:
-    """A MIDI file or a PIG fingering file, by extension."""
-    return read_pig(path) if is_pig(path) else load_midi(path)
+    """A MIDI file, a PIG fingering file or a MusicXML score (.mxl, .musicxml, .xml), by extension."""
+    if is_pig(path):
+        return read_pig(path)
+    import musicxml
+    if musicxml.is_musicxml(path):
+        return load_score(path)
+    return load_midi(path)
+
+
+def load_score(path: str) -> MidiSong:
+    """
+    A MusicXML score, read as the MIDI file it plays as (musicxml.midi_bytes: its staves the hands' tracks, its
+    fingering as markers...) - through a file of its own for the moment - and named after the score.
+    musicxml.ScoreError if it can't be read.
+    """
+    import shutil
+    import tempfile
+    import musicxml
+    data = musicxml.midi_bytes(path)
+    folder = tempfile.mkdtemp(prefix="hand-thesia-")
+    try:
+        mid = os.path.join(folder, os.path.splitext(os.path.basename(path))[0] + ".mid")
+        with open(mid, "wb") as fh:
+            fh.write(data)
+        song = load_midi(mid)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    song.path = path
+    song.title = os.path.splitext(os.path.basename(path))[0]
+    return song
 
 
 if __name__ == "__main__":

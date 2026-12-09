@@ -3,12 +3,13 @@ main.py - Hand-thesia: falling-notes player and MIDI editor (with fingering), bu
 
     python main.py                  # main menu
     python main.py song.mid         # play a file straight away (falling notes)
+    python main.py score.mxl        # ...or a MusicXML score (MuseScore's .mxl, .musicxml): musicxml.py
     python main.py song.mid --edit  # open a file in the MIDI Editor
     python main.py song.mid --no-sound --speed 0.75
     python main.py song.mid --screenshot frame.png --at 12.5   # save one frame and exit
 
 Main menu
-    Play a MIDI file    browse for a file and watch it in falling-notes mode
+    Play a MIDI file    browse for a file (or a score) and watch it in falling-notes mode
     MIDI Editor         browse for a file, edit its notes, fingering and more, export it
     Pianists & hands    create pianists (hand anatomy, colour, technique) and
                         choose the active one, used for the hands everywhere
@@ -20,7 +21,7 @@ Falling-notes controls
     + / -           zoom (show fewer / more seconds of upcoming notes)
     M               mute / unmute
     Home or R       restart
-    O               open another MIDI file (or drag & drop a file onto the window)
+    O               open another MIDI file or score (or drag & drop a file onto the window)
     H               show / hide the hand skeleton
     F               show / hide finger numbers on the falling notes
     Click the top bar to seek.  Esc goes back to the menu.
@@ -57,6 +58,7 @@ from common import (ACCENT, LANE_WHITE, set_key_style, PANEL, PANEL_EDGE, blit_s
                     DEFAULT_VOLUME, END_PAD_T, MAX_FRAME_DT, SPEED_MAX, SPEED_MIN, VolumeSlider, draw_tooltip, run_busy,
                     set_keyboard_place, wrap_text, Dialog, draw_arrow_keys, ui_font, set_font_choice,
                     fit_text, save_video_dialog)
+import musicxml
 import paths
 import pianist as pianists
 import recent
@@ -591,7 +593,7 @@ class Visualizer(Transport):
         self._draw_export_button()
         self._draw_tooltip()
         if not self.song:
-            center_text(s, self.fonts, self.fall_rect, "Drop a MIDI file here, or press O to open one")
+            center_text(s, self.fonts, self.fall_rect, "Drop a MIDI file or score here, or press O to open one")
         elif self.paused:
             center_text(s, self.fonts, self.fall_rect, "Paused  -  Space to play")
         if self.dialog is not None:
@@ -728,7 +730,7 @@ class Visualizer(Transport):
         keys += [("+ −", "Show more / fewer seconds of notes"), ("Home / R", "Back to the start"),
                  ("M", "Mute / unmute the recording" if self.audio else "Mute / unmute"),
                  ("H", "Show / hide the hands"), ("F", "Show / hide the finger numbers"),
-                 ("O", "Open another MIDI file"), ("Esc", "Back to the main menu")]
+                 ("O", "Open another MIDI file or score"), ("Esc", "Back to the main menu")]
         return keys
 
     @staticmethod
@@ -1123,7 +1125,7 @@ class MainMenu:
         self.message = ""
         self.buttons = [
             Button("Play a MIDI file", "play", font="button", key_hint="P",
-                   sub="Browse for a file and watch it in falling-notes mode"),
+                   sub="Browse for a MIDI file or score and watch it in falling-notes mode"),
             Button("MIDI Editor", "edit", font="button", key_hint="E",
                    sub="General MIDI Editor including fingering editing, MIDI imposing, and more"),
             Button("Recent", "recent", font="button", key_hint="R", sub=""),
@@ -1236,10 +1238,10 @@ class MainMenu:
             return True
         if action == "edit":
             from miditool.filedialogs import OPEN_TYPES       # (MIDI files and the editor's projects)
-            path = pick_file("Open a MIDI file or project to edit", initialdir=self.app.last_dir,
+            path = pick_file("Open a MIDI file, score or project to edit", initialdir=self.app.last_dir,
                              filetypes=OPEN_TYPES)
         else:
-            path = pick_file("Open MIDI file", initialdir=self.app.last_dir)
+            path = pick_file("Open a MIDI file or score", initialdir=self.app.last_dir)
         if path:
             (self.app.open_file if action == "play" else self.app.edit)(path)     # (a project: edited all the same)
         return True
@@ -1292,7 +1294,7 @@ class MainMenu:
         s.blit(img, r)
         pygame.draw.circle(s, act.badge_color, (r.x - 14, r.centery), 6)
         pygame.draw.circle(s, (150, 150, 160), (r.x - 14, r.centery), 6, 1)
-        hint = self.message or "Tip: drop a MIDI file on this window to play it"
+        hint = self.message or "Tip: drop a MIDI file or score on this window to play it"
         img = f["small"].render(hint, True, TEXT_DIM)
         tip = img.get_rect(midbottom=(w // 2, kb.rect.y - FELT_H - 14))
         if self.message or tip.top >= r.bottom + 4:           # (the tip only where there's room for it)
@@ -1439,7 +1441,9 @@ class App:
         gone = recent.missing(entry)
         if gone:
             recent.remove(entry)
-            kinds = {entry.get("midi"): "project" if is_project_file(entry.get("midi")) else "MIDI file",
+            kinds = {entry.get("midi"): "project" if is_project_file(entry.get("midi")) else
+                     "score" if os.path.splitext(entry.get("midi") or "")[1].lower() in musicxml.EXTENSIONS else
+                     "MIDI file",
                      entry.get("audio"): "audio file", entry.get("soundfont"): "soundfont"}
             what = " and ".join(f"the {kinds.get(p, 'file')} {os.path.basename(p or '?')}" for p in gone)
             self.menu()
@@ -1473,6 +1477,14 @@ class App:
             if hasattr(self.mode, "screen"):
                 self.mode.screen = self.screen
         result = self.mode.handle_event(event)
+        back = getattr(self.mode, "back_to", None)
+        if back is not None and (result == TO_MENU or result is False or isinstance(result, tuple)):
+            # the player opened from the MIDI Editor (Player, on a synced recording): back to it as it was left -
+            # closing the window or dropping a file there, the editor takes it (it asks about unsaved changes)
+            self.mode.back_to = None
+            self._switch(back)
+            back.resume()
+            return True if result == TO_MENU else back.handle_event(event)
         if result == TO_MENU:
             self.menu()
             return True
@@ -1665,7 +1677,7 @@ def _set_window_icon():
 def main():
     parser = argparse.ArgumentParser(description="Hand-thesia: falling notes and a MIDI editor")
     parser.add_argument("--version", action="version", version=f"Hand-thesia {VERSION}")
-    parser.add_argument("midi", nargs="?", help="MIDI file to open straight away")
+    parser.add_argument("midi", nargs="?", help="MIDI file or MusicXML score to open straight away")
     parser.add_argument("--edit", action="store_true", help="open the file in the MIDI Editor")
     parser.add_argument("--no-sound", action="store_true", help="don't play through the MIDI synth")
     parser.add_argument("--speed", type=float, default=1.0, help="playback speed (1.0 = normal)")

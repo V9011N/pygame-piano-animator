@@ -398,3 +398,25 @@ def test_impose_a_perfect_source_keeps_fingering(app):
                if i in doc.notes)
     key(app, pygame.K_z, pygame.KMOD_CTRL)                    # one undo takes it all back
     assert set(doc.notes) == set(before)
+
+
+def test_a_track_name_ending_in_nul_shows_without_it(app):
+    """Many sequencers end a track's name with a NUL ("Piano\\0"): pygame won't draw one, and hovering a note of
+    such a track (its name in the status line) stopped the editor."""
+    from miditool import smf
+    from miditool.document import display_text, event_with
+    doc = Document.new_empty()
+    name = next(e for e in doc.events.values()
+                if e.track == 1 and e.kind == META and e.payload[0] == smf.META_TRACK_NAME)
+    doc.put_event(event_with(name, payload=bytes([smf.META_TRACK_NAME]) + b"Piano\x00"))
+    n = Note(doc.new_id(), 1, 0, 60, 0, 480, 90)
+    doc.put_note(n)
+    doc.mark_saved()
+    assert doc.track_name(1) == "Piano"
+    ed = app.editor
+    ed.set_document(doc)
+    ed.hover = n.id
+    text, _ = app._info_text()
+    assert "Piano" in text and "\x00" not in text
+    app.render()                                   # (raised "A null character was found in the text")
+    assert display_text(b"Right\tHand\x00\x00") == "Right Hand" and display_text(b"\x00") == ""

@@ -86,6 +86,9 @@ class RenderMixin:
             self._draw_gutter(surf, self.src_roll, self.src_gutter)
             self._draw_impose_bar(surf, mouse)
         self._draw_ruler(surf)
+        if self.sync is not None:
+            self._draw_wave(surf, mouse)
+            self._draw_sync_bar(surf, mouse)
         self._draw_splitter(surf, mouse)
         self._draw_lanes(surf, mouse)
         self.vscroll.draw(surf, mouse)
@@ -95,7 +98,8 @@ class RenderMixin:
         pygame.draw.rect(surf, th.LANE_HEAD_BG, self.hscroll_corner)
         pygame.draw.rect(surf, th.LANE_HEAD_BG, (self.hscroll.rect.right, self.hscroll.rect.y,
                                                  self.area.right - self.hscroll.rect.right, self.SB))
-        pygame.draw.rect(surf, th.LANE_HEAD_BG, (self.vscroll.rect.x, self.area.y, self.SB, self.ruler.h))
+        first = self.src_roll if self.src_roll is not None else self.roll     # (beside the ruler and the waveform)
+        pygame.draw.rect(surf, th.LANE_HEAD_BG, (self.vscroll.rect.x, self.ruler.y, self.SB, first.y - self.ruler.y))
         if not self.doc.notes and self.impose is None:
             self._draw_empty_hint(surf)
 

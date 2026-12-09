@@ -162,7 +162,28 @@ def font_choice():
     return _font_choice
 
 
-class FallbackFont(pygame.font.Font):
+def drawable(text):
+    """`text` without its NUL characters - which pygame refuses to draw (ValueError): a MIDI file's track name,
+    say ("Piano\\0": many sequencers end names with one)."""
+    if isinstance(text, str):
+        return text.replace("\0", "") if "\0" in text else text
+    if isinstance(text, (bytes, bytearray)):
+        return bytes(text).replace(b"\0", b"") if b"\0" in text else text
+    return text
+
+
+class UIFont(pygame.font.Font):
+    """The interface's fonts (ui_font): text is measured and drawn without its NUL characters (`drawable`), so a
+    stray one from a file can never stop a frame."""
+
+    def size(self, text):
+        return super().size(drawable(text))
+
+    def render(self, text, antialias, color, background=None, *args):
+        return super().render(drawable(text), antialias, color, background, *args)
+
+
+class FallbackFont(UIFont):
     """
     A chosen font (Settings > Font) that borrows from the bundled typeface
     each character it hasn't got - the arrows, the minus sign, the ellipsis
@@ -209,6 +230,7 @@ class FallbackFont(pygame.font.Font):
         return all(ch.isspace() or self.has(ch) for ch in text)
 
     def size(self, text):
+        text = drawable(text)
         if self._plain(text):
             return super().size(text)
         sizes = [pygame.font.Font.size(f, t) for t, f in self._runs(text)]
@@ -220,6 +242,7 @@ class FallbackFont(pygame.font.Font):
         return max(ascent - f.get_ascent() + f.get_height() for f in (self, self.fallback))
 
     def render(self, text, antialias, color, background=None, *args):
+        text = drawable(text)
         if self._plain(text):
             return super().render(text, antialias, color, background, *args)
         ascent = max(self.get_ascent(), self.fallback.get_ascent())
@@ -250,7 +273,7 @@ def ui_font(size, bold=False):
             regular, bold_file, scale = _font_paths or font_files(None)
             px = max(1, round(size * scale))
             if _font_paths is None:
-                font = pygame.font.Font(bold_file if bold else regular, px)
+                font = UIFont(bold_file if bold else regular, px)
             else:                                    # (a chosen font: the bundled one fills in what it lacks)
                 fallback = pygame.font.Font(font_files(None)[1 if bold else 0], px)
                 font = FallbackFont(bold_file if bold and bold_file else regular, px, fallback)
@@ -867,7 +890,8 @@ class Transport:
 # --------------------------------------------------------------------------- #
 # File dialogs (native, via tkinter)
 # --------------------------------------------------------------------------- #
-_MIDI_TYPES = [("MIDI or PIG files", "*.mid *.midi *.txt"), ("MIDI files", "*.mid *.midi"),
+_MIDI_TYPES = [("MIDI files, scores or PIG files", "*.mid *.midi *.mxl *.musicxml *.xml *.txt"),
+               ("MIDI files", "*.mid *.midi"), ("MusicXML scores", "*.mxl *.musicxml *.xml"),
                ("PIG fingering files", "*.txt"), ("All files", "*.*")]
 _SAVE_MIDI = [("MIDI file", "*.mid"), ("PIG fingering file", "*.txt")]
 _SAVE_PIG = [("PIG fingering file", "*.txt")]

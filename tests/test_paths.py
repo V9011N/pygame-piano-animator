@@ -20,6 +20,21 @@ def test_compiled_the_data_goes_to_appdata_or_a_portable_folder(tmp_path):
     assert paths.user_data_dir(True, str(exe), "win32", env) == str(exe)
 
 
+def test_downloads_are_kept_apart_from_the_roaming_data(tmp_path):
+    # the transcription model and transcriptions: beside the data from source or portable, else not roaming
+    assert paths.cache_dir(False, "C:/src") == os.path.join("C:/src", "cache")
+    exe = tmp_path / "app"
+    exe.mkdir()
+    roaming = os.path.join(str(tmp_path), "Roaming", "Hand-thesia")
+    env = {"APPDATA": str(tmp_path / "Roaming"), "LOCALAPPDATA": str(tmp_path / "Local")}
+    assert paths.cache_dir(True, roaming, str(exe), "win32", env) == os.path.join(env["LOCALAPPDATA"], "Hand-thesia")
+    assert paths.cache_dir(True, roaming, str(exe), "win32", {}) == os.path.join(roaming, "cache")
+    assert paths.cache_dir(True, "/data", str(exe), "linux", {"XDG_CACHE_HOME": str(tmp_path / "c")}) == \
+        os.path.join(str(tmp_path / "c"), "Hand-thesia")
+    (exe / "pianists").mkdir()                          # portable: everything beside the program
+    assert paths.cache_dir(True, str(exe), str(exe), "win32", env) == os.path.join(str(exe), "cache")
+
+
 def test_data_from_before_the_rename_is_moved_over(tmp_path):
     # %APPDATA%\\Piano Animator (the app's old name) becomes %APPDATA%\\Hand-thesia, pianists and all
     exe = tmp_path / "app"

@@ -1,7 +1,7 @@
 """
 Shared test setup: a headless pygame (SDL's dummy video/audio drivers), the
-project root on sys.path, and a throw-away pianists folder so tests never
-read or change your own saved pianists.
+project root on sys.path, and a throw-away pianists folder (and cache) so
+tests never read or change your own saved pianists or downloaded files.
 """
 import os
 import sys
@@ -25,8 +25,10 @@ def isolate_pianists(folder):
 
 
 @pytest.fixture(autouse=True)
-def _pianists_tmp(tmp_path):
+def _pianists_tmp(tmp_path, monkeypatch):
     isolate_pianists(str(tmp_path / "pianists"))
+    import paths
+    monkeypatch.setattr(paths, "DATA_DIR", str(tmp_path))    # (the cache too: never the downloaded model)
     from miditool import jobs
     jobs.INLINE = True                  # (the fingering editor's jobs run here and now: no worker processes)
     yield

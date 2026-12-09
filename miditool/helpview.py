@@ -63,6 +63,15 @@ SECTIONS = [
         ("K, Alt+click red", "remove it or keep it"),
         ("Apply", "make the accepted edits - one undo step"),
     ]),
+    ("Sync to a recording", [
+        ("Sync…", "fit the timing to an audio file of this music"),
+        ("Transcribe / Quick", "hear the notes first (exact, slow) or match the sound"),
+        ("Waveform", "click or drag to move the cursor; green: sure, red: not"),
+        ("◀  ▶", "the stretches the sync is unsure of"),
+        ("Tempo map / Move", "how Apply re-times it - one undo step"),
+        ("Drag a note", "its start snaps to the recording's attacks"),
+        ("Recording", "play it in time with the notes (off: the synth)"),
+    ]),
 ]
 
 
